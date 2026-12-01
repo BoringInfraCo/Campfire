@@ -17,6 +17,54 @@ import { harnessesMatch, prepareRuntimeReport, type AgentSessionRuntimeReport } 
 import { projectAgentSessionPage } from "../service/session-list.js";
 import { projectAgentSessionWatch } from "../service/session-watch.js";
 import { clampWatchLimit, isShareActive, parseWatchAfter } from "../domain/session-watch.js";
+import { deriveSessionWatchState } from "../domain/session-watch.js";
+import {
+  INSTRUCTION_ACCEPTED_TTL_MS,
+  INSTRUCTION_PENDING_MAX,
+  INSTRUCTION_RECENT_LIMIT,
+  INSTRUCTION_SEND_INTERVAL_MS,
+  INSTRUCTION_SETTLE_BATCH,
+  INSTRUCTION_STORED_MAX,
+  addMs,
+  clampInstructionLimit,
+  decisionOutcome,
+  deriveEffectiveControl,
+  deriveInstruction,
+  instructionDigestInput,
+  parseExpectedVersion,
+  parseInstructionAfterSeq,
+  parseInstructionDecision,
+  validateInstructionRequestId,
+  validateInstructionText,
+  type AgentSessionInstruction,
+  type EffectiveControl,
+} from "../domain/session-instruction.js";
+import {
+  INSTRUCTION_WRITE_ATTEMPTS,
+  controlContribution,
+  controlVersionMismatch,
+  countLive,
+  countPending,
+  deliverableInstructions,
+  instructionLimit,
+  instructionRequestConflict,
+  isLostInstructionRace,
+  notController,
+  planInstructionSettlement,
+  projectControlView,
+  projectInstructionDetail,
+  projectInstructionMessage,
+  projectInstructionReceipt,
+  projectInstructionSummary,
+  sendTooSoon,
+  sessionBusy,
+  sessionNotLive,
+  type HumanNames,
+  type InstructionContext,
+  type SessionAccess,
+  type SettledInstructions,
+} from "../service/session-instruction.js";
+
 import { ENROLLMENT_HARNESSES, ENROLLMENT_INVITATION_TTL_MS, MAX_ACTIVE_ENROLLMENT_INVITATIONS, normalizeListEnrollmentInvitationsInput, type EnrollmentInvitationList, buildEnrollmentPlan, buildEnrollmentPreview, buildOwnedAgentPlan, declineReceipt, invitationPreviewStatus, invitationLifecycleStatus, invitationView, normalizeEnrollOwnedAgentInput, normalizeEnrollmentCapabilityLookup, normalizeInvitationLookup, normalizeIssueEnrollmentInput, normalizeRedeemEnrollmentInput, revocationReceipt, type EnrollmentInvitation, type EnrollmentReceipt, type OwnedAgentEnrollmentRecord, type OwnedAgentReceipt } from "../domain/enrollment.js";
 import type { ListEnrollmentInvitationsInput, EnrollmentDeclineReceipt, EnrollmentInvitationPreview, EnrollmentInvitationView, EnrollmentRevocationReceipt, EnrollOwnedAgentInput, IssueEnrollmentInvitationInput, IssuedEnrollmentInvitation, RedeemEnrollmentInput, RevokeEnrollmentInvitationInput } from "../domain/enrollment.js";
 import { createAsyncAuthorizer, type AsyncAuthorizer } from "./async-authorizer.js";
@@ -85,6 +133,7 @@ import {
   type GetWorkspaceChangesInput,
   type GetWorkspaceContextOptions,
   type ListWorkspaceParticipantsInput,
+  type ListWorkspaceMessagesInput,
   type ProjectHandoffPacketInput,
   type RecallWorkspaceInput,
   type InviteToWorkspaceInput,
@@ -106,12 +155,23 @@ import {
   type AgentSessionUnshareResult,
   type GetAgentSessionWatchInput,
   type AgentSessionWatch,
+  type InstructAgentSessionInput,
+  type InstructAgentSessionResult,
+  type DecideAgentSessionInstructionInput,
+  type DecideAgentSessionInstructionResult,
+  type GrantAgentSessionControlInput,
+  type RevokeAgentSessionControlInput,
+  type ListAgentSessionInstructionsInput,
+  type AgentSessionInstructionPage,
+  type AgentSessionInstructionMessage,
+  type AgentSessionControlResult,
   type RemoveDecisionBasisInput,
   type RemoveFindingEvidenceInput,
   type ReserveActionInput,
   type RetireDecisionInput,
   type ReviewActionInput,
   type SinceProjection,
+  type SendWorkspaceMessageInput,
   type SuggestedNextAction,
   type UpdateGoalInput,
   type UpdateTaskInput,
@@ -119,6 +179,10 @@ import {
   type WithdrawFindingInput,
   type WorkspaceCatchUp,
   type WorkspaceContext,
+  type WorkspaceMessageAuthor,
+  type WorkspaceMessagePage,
+  type WorkspaceMessageReferenceView,
+  type WorkspaceMessageView,
   type WorkspaceObjectPage,
   type WorkspaceParticipantPage,
   type WorkspaceSummary,
@@ -139,12 +203,16 @@ import type {
   FindingEvidence,
   Goal,
   Human,
+  MessageReference,
+  MessageReferenceKind,
   Task,
   TaskStatus,
   Workspace,
   WorkspaceInvite,
+  WorkspaceMessage,
   WorkspaceParticipant,
 } from "../domain/types.js";
+import { MESSAGE_REFERENCE_KINDS } from "../domain/types.js";
 import { generateRawTokenWeb as generateRawToken, hashTokenWeb as hashTokenAsync } from "./crypto.js";
 import {
   readOptionalIdentifier,
@@ -186,6 +254,7 @@ import { projectRecallAsync } from "../service/recall-read.js";
 import { normalizeArtifactUri } from "../domain/artifacts.js";
 import { assertTaskTransition, assertWorkspaceTransition } from "../domain/lifecycle.js";
 import type { GoalPatch, TaskPatch } from "../store/store.js";
+import { isMessageRequestConflict } from "../store/conversation-records.js";
 import type { AsyncCampfireStore } from "./d1-store.js";
 import type { QualifyingMutation } from "../domain/event-qualify.js";
 import type { DomainEventSubjectType } from "../domain/events.js";
@@ -249,6 +318,12 @@ export interface AsyncCampfireService {
   shareAgentSession(ctx: ActorContext, input: ShareAgentSessionInput): Promise<AgentSessionShareResult>;
   unshareAgentSession(ctx: ActorContext, input: ShareAgentSessionInput): Promise<AgentSessionUnshareResult>;
   getAgentSessionWatch(ctx: ActorContext, input: GetAgentSessionWatchInput): Promise<AgentSessionWatch>;
+  instructAgentSession(ctx: ActorContext, input: InstructAgentSessionInput): Promise<InstructAgentSessionResult>;
+  decideAgentSessionInstruction(ctx: ActorContext, input: DecideAgentSessionInstructionInput): Promise<DecideAgentSessionInstructionResult>;
+  grantAgentSessionControl(ctx: ActorContext, input: GrantAgentSessionControlInput): Promise<AgentSessionControlResult>;
+  revokeAgentSessionControl(ctx: ActorContext, input: RevokeAgentSessionControlInput): Promise<AgentSessionControlResult>;
+  listAgentSessionInstructions(ctx: ActorContext, input: ListAgentSessionInstructionsInput): Promise<AgentSessionInstructionPage>;
+  takeAgentSessionInstructions(ctx: ActorContext, workspaceId: string): Promise<AgentSessionInstructionMessage[]>;
   createGoal(ctx: ActorContext, input: CreateGoalInput): Promise<Goal>;
   updateGoal(ctx: ActorContext, input: UpdateGoalInput): Promise<Goal>;
   addFinding(ctx: ActorContext, input: AddFindingInput): Promise<Finding>;
@@ -264,6 +339,17 @@ export interface AsyncCampfireService {
   createTask(ctx: ActorContext, input: CreateTaskInput): Promise<Task>;
   updateTask(ctx: ActorContext, input: UpdateTaskInput): Promise<Task>;
   addArtifact(ctx: ActorContext, input: AddArtifactInput): Promise<Artifact>;
+
+  /**
+   * Async twin of `CampfireService.sendMessage`. Conversation is not a work
+   * mutation: no contribution, no outbox event, no webhook. Idempotent per
+   * (workspace, author, requestId) — same requestId and text replays, different
+   * text is a Conflict.
+   */
+  sendMessage(ctx: ActorContext, input: SendWorkspaceMessageInput): Promise<WorkspaceMessageView>;
+  /** Async twin of `listMessagesPage`: newest page ascending with an older-exists flag. */
+  listMessagesPage(ctx: ActorContext, input: ListWorkspaceMessagesInput): Promise<WorkspaceMessagePage>;
+
   propose_action(ctx: ActorContext, input: ProposeActionInput): Promise<ActionProposalView>;
   review_action(ctx: ActorContext, input: ReviewActionInput): Promise<ActionProposalView>;
   cancel_action(ctx: ActorContext, input: CancelActionInput): Promise<ActionProposalView>;
@@ -279,6 +365,98 @@ function assertNonEmpty(value: string, field: string): void {
   if (value.trim().length === 0) {
     throw new ValidationError(`${field} must not be empty`, { field });
   }
+}
+
+// --- workspace conversation ---
+// Conversation, not a work mutation: a message is never a Contribution, domain
+// event or webhook, so the activity audit feed stays about durable work state.
+const MESSAGE_TEXT_MAX_CHARS = 4_000;
+/** Same rule as the publication parser: newline and tab allowed, no other control characters. */
+const MESSAGE_TEXT_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const MESSAGE_REQUEST_ID_MAX_CHARS = 200;
+const MESSAGE_REFERENCE_MAX = 4;
+const MESSAGE_REFERENCE_TITLE_MAX_CHARS = 300;
+const DEFAULT_MESSAGE_PAGE_SIZE = 50;
+
+function assertMessageText(text: string): void {
+  if (typeof text !== "string" || text.trim().length === 0) {
+    throw new ValidationError("Message text must not be empty", { field: "text" });
+  }
+  if (text.length > MESSAGE_TEXT_MAX_CHARS) {
+    throw new ValidationError(`Message text must be at most ${MESSAGE_TEXT_MAX_CHARS} characters`, {
+      field: "text",
+      length: text.length,
+    });
+  }
+  if (MESSAGE_TEXT_CONTROL_RE.test(text)) {
+    throw new ValidationError("Message text must not contain control characters beyond newline and tab", {
+      field: "text",
+    });
+  }
+}
+
+function assertMessageRequestId(requestId: string): void {
+  if (typeof requestId !== "string" || requestId.trim().length === 0) {
+    throw new ValidationError("Message requestId must not be empty", { field: "requestId" });
+  }
+  if (requestId.length > MESSAGE_REQUEST_ID_MAX_CHARS) {
+    throw new ValidationError(
+      `Message requestId must be at most ${MESSAGE_REQUEST_ID_MAX_CHARS} characters`,
+      { field: "requestId", length: requestId.length },
+    );
+  }
+  if (/[\u0000-\u001f\u007f]/.test(requestId)) {
+    throw new ValidationError("Message requestId must not contain control characters", { field: "requestId" });
+  }
+}
+
+/** Shape, count, closed-kind, and duplicate validation. Existence is the service's store lookup. */
+function validateMessageReferences(
+  references: SendWorkspaceMessageInput["references"],
+): Array<{ kind: MessageReferenceKind; id: string; title?: string }> {
+  if (references === undefined) return [];
+  if (!Array.isArray(references)) {
+    throw new ValidationError("references must be an array", { field: "references" });
+  }
+  if (references.length > MESSAGE_REFERENCE_MAX) {
+    throw new ValidationError(`A message carries at most ${MESSAGE_REFERENCE_MAX} references`, {
+      field: "references",
+      count: references.length,
+    });
+  }
+  const seen = new Set<string>();
+  return references.map((entry, index) => {
+    if (typeof entry !== "object" || entry === null) {
+      throw new ValidationError("references item must be an object", { field: "references", index });
+    }
+    const kind = (entry as { kind?: unknown }).kind;
+    if (typeof kind !== "string" || !(MESSAGE_REFERENCE_KINDS as readonly string[]).includes(kind)) {
+      throw new ValidationError("Invalid message reference kind", { field: "references.kind", index, kind });
+    }
+    const id = (entry as { id?: unknown }).id;
+    if (typeof id !== "string" || id.trim().length === 0) {
+      throw new ValidationError("references.id is required", { field: "references.id", index });
+    }
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) {
+      throw new ValidationError("A message references the same record once", { field: "references", index });
+    }
+    seen.add(key);
+    const title = (entry as { title?: unknown }).title;
+    if (
+      title !== undefined &&
+      (typeof title !== "string" ||
+        title.length > MESSAGE_REFERENCE_TITLE_MAX_CHARS ||
+        MESSAGE_TEXT_CONTROL_RE.test(title))
+    ) {
+      throw new ValidationError("Invalid message reference title", { field: "references.title", index });
+    }
+    return {
+      kind: kind as MessageReferenceKind,
+      id,
+      ...(typeof title === "string" && title.length > 0 ? { title } : {}),
+    };
+  });
 }
 
 function buildWorkspace(ctx: ActorContext, input: CreateWorkspaceInput, now: string, ids: IdSource): Workspace {
@@ -562,6 +740,129 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
     return (await store.getAgent(actor.actorId))?.name ?? actor.actorId;
   }
 
+  // --- workspace conversation ---
+  // Conversation is not a work mutation: a message never becomes a
+  // Contribution, domain event, or webhook, so the activity audit feed stays
+  // about durable work state. Messages are append-only in v1 and live with the
+  // workspace (workspace deletion cascades; member removal is not implemented
+  // and does not delete messages).
+  async function messageAuthor(actor: ActorRef): Promise<WorkspaceMessageAuthor> {
+    if (actor.actorType === "human") {
+      const human = await store.getHuman(actor.actorId);
+      return {
+        actorId: actor.actorId,
+        actorType: actor.actorType,
+        ...(human === undefined ? {} : { name: human.displayName }),
+      };
+    }
+    const agent = await store.getAgent(actor.actorId);
+    return {
+      actorId: actor.actorId,
+      actorType: actor.actorType,
+      ...(agent === undefined ? {} : { name: agent.name }),
+    };
+  }
+
+  function messageReferenceView(reference: MessageReference): WorkspaceMessageReferenceView {
+    return {
+      kind: reference.kind,
+      id: reference.refId,
+      ...(reference.title === undefined ? {} : { title: reference.title }),
+    };
+  }
+
+  async function workspaceMessageView(message: WorkspaceMessage): Promise<WorkspaceMessageView> {
+    const references = (await store.listWorkspaceMessageReferences(message.id)).map(messageReferenceView);
+    return {
+      id: message.id,
+      workspaceId: message.workspaceId,
+      createdAt: message.createdAt,
+      author: await messageAuthor(message.createdBy),
+      text: message.text,
+      createdBy: message.createdBy,
+      ...(message.agentSessionId !== undefined ? { agentSessionId: message.agentSessionId } : {}),
+      ...(references.length > 0 ? { references } : {}),
+    };
+  }
+
+  /** Sender title wins; otherwise the referenced record's own title is used. */
+  function referenceTitle(senderTitle: string | undefined, canonical: string | undefined): string | undefined {
+    return senderTitle ?? canonical;
+  }
+
+  function withTitle(
+    reference: { kind: MessageReferenceKind; id: string },
+    title: string | undefined,
+  ): { kind: MessageReferenceKind; refId: string; title?: string } {
+    return { kind: reference.kind, refId: reference.id, ...(title !== undefined ? { title } : {}) };
+  }
+
+  /** Each reference must exist in the same workspace; a missing canonical title is filled in. */
+  async function requireMessageReferenceRecord(
+    workspaceId: string,
+    reference: { kind: MessageReferenceKind; id: string; title?: string },
+  ): Promise<{ kind: MessageReferenceKind; refId: string; title?: string }> {
+    switch (reference.kind) {
+      case "task": {
+        const task = await store.getTask(reference.id);
+        if (task === undefined) throw new TaskNotFound(reference.id);
+        if (task.workspaceId !== workspaceId) {
+          throw new CrossWorkspaceReference(
+            `Task ${reference.id} belongs to workspace ${task.workspaceId}, not ${workspaceId}`,
+          );
+        }
+        return withTitle(reference, referenceTitle(reference.title, task.title));
+      }
+      case "decision": {
+        const decision = await store.getDecision(reference.id);
+        if (decision === undefined) throw new DecisionNotFound(reference.id);
+        if (decision.workspaceId !== workspaceId) {
+          throw new CrossWorkspaceReference(
+            `Decision ${reference.id} belongs to workspace ${decision.workspaceId}, not ${workspaceId}`,
+          );
+        }
+        return withTitle(reference, referenceTitle(reference.title, decision.summary));
+      }
+      case "finding": {
+        const finding = await store.getFinding(reference.id);
+        if (finding === undefined) throw new FindingNotFound(reference.id);
+        if (finding.workspaceId !== workspaceId) {
+          throw new CrossWorkspaceReference(
+            `Finding ${reference.id} belongs to workspace ${finding.workspaceId}, not ${workspaceId}`,
+          );
+        }
+        return withTitle(reference, referenceTitle(reference.title, finding.summary));
+      }
+      case "artifact": {
+        const artifact = await store.getArtifact(reference.id);
+        if (artifact === undefined) throw new ArtifactNotFound(reference.id);
+        if (artifact.workspaceId !== workspaceId) {
+          throw new CrossWorkspaceReference(
+            `Artifact ${reference.id} belongs to workspace ${artifact.workspaceId}, not ${workspaceId}`,
+          );
+        }
+        return withTitle(reference, referenceTitle(reference.title, artifact.title));
+      }
+      case "agent_session": {
+        const session = await store.getAgentSession(reference.id);
+        if (session === undefined) throw new SessionNotFound(reference.id);
+        if (session.workspaceId !== workspaceId) {
+          throw new CrossWorkspaceReference(
+            `Agent session ${reference.id} belongs to workspace ${session.workspaceId}, not ${workspaceId}`,
+          );
+        }
+        return withTitle(reference, referenceTitle(reference.title, undefined));
+      }
+    }
+  }
+
+  function unknownMessageBefore(beforeId: string): ValidationError {
+    return new ValidationError(`Unknown message id for before: ${beforeId}`, {
+      field: "before",
+      before: beforeId,
+    });
+  }
+
   function describeContribution(contribution: Contribution, name: string): string {
     const payload = contribution.payload ?? {};
     const detail =
@@ -637,6 +938,148 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
     }
     return session;
   }
+
+  // --- SES-001 A3 attributed instructions and control hand-off -----------------
+  // Same visibility rule as the watch: "no such session", "other workspace" and "not shared with
+  // you" are one SessionNotFound shape; only the owner may see an unshared session.
+  async function requireVisibleSession(ctx: ActorContext, workspaceId: string, sessionId: string): Promise<SessionAccess> {
+    const session = await store.getAgentSession(sessionId);
+    const share = session === undefined ? undefined : await store.getAgentSessionShare(session.id);
+    const shareActive = isShareActive(share);
+    const isOwner = session !== undefined && ctx.actor.actorType === "human" && session.humanId === ctx.actor.actorId;
+    if (session === undefined || session.workspaceId !== workspaceId || (!shareActive && !isOwner)) {
+      throw new SessionNotFound(sessionId);
+    }
+    return { session, share, shareActive, isOwner };
+  }
+
+  async function requireOwnerAccess(ctx: ActorContext, workspaceId: string, sessionId: string): Promise<SessionAccess> {
+    const access = await requireVisibleSession(ctx, workspaceId, sessionId);
+    if (!access.isOwner) {
+      throw new Unauthorized(`Actor ${ctx.actor.actorId} may not control session ${sessionId}`);
+    }
+    return access;
+  }
+
+  async function loadInstructionContext(access: SessionAccess, now: string): Promise<InstructionContext> {
+    const control = await store.getAgentSessionControl(access.session.id);
+    let delegateEligible = false;
+    if (control !== undefined && control.controllerHumanId !== undefined) {
+      const participant = await store.getParticipant(access.session.workspaceId, { actorId: control.controllerHumanId, actorType: "human" });
+      delegateEligible = participant !== undefined && (participant.role === "owner" || participant.role === "member");
+    }
+    const effective = deriveEffectiveControl({
+      ownerId: access.session.humanId,
+      control,
+      share: access.share,
+      endedAt: access.session.endedAt,
+      delegateEligible,
+    });
+    return {
+      control,
+      effective,
+      facts: {
+        now,
+        control: effective,
+        shareActive: access.shareActive,
+        ...(access.session.endedAt === undefined ? {} : { sessionEndedAt: access.session.endedAt }),
+      },
+    };
+  }
+
+  async function namesFor(ids: string[]): Promise<HumanNames> {
+    const names = new Map<string, string>();
+    for (const id of ids) {
+      if (names.has(id)) continue;
+      const human = await store.getHuman(id);
+      names.set(id, human === undefined ? id : human.displayName);
+    }
+    return names;
+  }
+
+  // Lazy, bounded persistence of derived expiry and redaction. The derived view is
+  // authoritative, so a failed write here never fails the read or write that triggered it.
+  async function settleInstructions(access: SessionAccess, now: string): Promise<SettledInstructions> {
+    const context = await loadInstructionContext(access, now);
+    const rows = await store.listOpenAgentSessionInstructions(access.session.id, INSTRUCTION_SETTLE_BATCH);
+    const plan = planInstructionSettlement(rows, context.facts);
+    if (plan.settles.length === 0 && plan.redactIds.length === 0) return { context, open: rows };
+    try {
+      await store.settleAgentSessionInstructions(plan.settles);
+      await store.redactAgentSessionInstructions(plan.redactIds, now);
+    } catch {
+      return { context, open: rows };
+    }
+    const refreshed = await store.listOpenAgentSessionInstructions(access.session.id, INSTRUCTION_SETTLE_BATCH);
+    return { context, open: refreshed };
+  }
+
+  async function changeControl(
+    ctx: ActorContext,
+    workspaceId: string,
+    sessionId: string,
+    target: string | undefined,
+    expectedVersion: number | undefined,
+  ): Promise<AgentSessionControlResult> {
+    for (let attempt = 0; attempt < INSTRUCTION_WRITE_ATTEMPTS; attempt += 1) {
+      const now = clock();
+      const access = await requireOwnerAccess(ctx, workspaceId, sessionId);
+      const session = access.session;
+      const settled = await settleInstructions(access, now);
+      const context = settled.context;
+      if (target !== undefined) {
+        if (!access.shareActive) throw new Conflict("The session is not shared", { reason: "session_not_shared" });
+        if (session.endedAt !== undefined) throw new Conflict("The session has ended", { reason: "session_ended" });
+        const targetHuman = target === session.humanId ? undefined : await store.getHuman(target);
+        const targetParticipant = targetHuman === undefined ? undefined : await store.getParticipant(workspaceId, { actorId: target, actorType: "human" });
+        if (targetParticipant === undefined || (targetParticipant.role !== "owner" && targetParticipant.role !== "member")) {
+          throw new Conflict("The controller must be another owner or member of this workspace", {
+            reason: "controller_ineligible",
+            field: "controllerHumanId",
+          });
+        }
+      }
+      const currentVersion = context.control === undefined ? 0 : context.control.version;
+      if (expectedVersion !== undefined && expectedVersion !== currentVersion) throw controlVersionMismatch(currentVersion);
+      const stored = context.control === undefined ? undefined : context.control.controllerHumanId;
+      const unchanged =
+        target === undefined
+          ? stored === undefined
+          : context.effective.state === "delegated" && context.effective.controllerId === target;
+      if (unchanged) {
+        const names = await namesFor([context.effective.controllerId]);
+        return { sessionId: session.id, control: projectControlView(context.effective, names), changed: false, expiredInstructions: 0 };
+      }
+      const expiring = countLive(settled.open, context.facts);
+      const version = currentVersion + 1;
+      try {
+        await store.transaction(async () => {
+          await store.setAgentSessionControl({
+            sessionId: session.id,
+            workspaceId,
+            controllerHumanId: target === undefined ? null : target,
+            expectedVersion: currentVersion,
+            version,
+            updatedBy: ctx.actor.actorId,
+            updatedAt: now,
+          });
+          await store.expireOpenAgentSessionInstructions(session.id, "control_changed", now);
+          await record(ctx, workspaceId, "update", "agent_session", session.id, controlContribution(target, version), now);
+        });
+      } catch (error) {
+        if (isLostInstructionRace(error)) continue;
+        throw error;
+      }
+      const effective: EffectiveControl =
+        target === undefined
+          ? { state: "owner", controllerId: session.humanId, version }
+          : { state: "delegated", controllerId: target, version, since: now };
+      const names = await namesFor([effective.controllerId]);
+      return { sessionId: session.id, control: projectControlView(effective, names), changed: true, expiredInstructions: expiring };
+    }
+    throw sessionBusy();
+  }
+
 
   async function requireAssigneeInWorkspace(workspaceId: string, assignee: ActorRef): Promise<void> {
     await requireActor(assignee);
@@ -2516,7 +2959,30 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
 
     async unshareAgentSession(ctx, input) {
       const session = await ownedSessionForShare(ctx, input.workspaceId, input.sessionId);
-      await store.revokeAgentSessionShare(session.id, clock());
+      const now = clock();
+      const share = await store.getAgentSessionShare(session.id);
+      const control = await store.getAgentSessionControl(session.id);
+      const wasActive = isShareActive(share);
+      await store.transaction(async () => {
+        await store.revokeAgentSessionShare(session.id, now);
+        if (!wasActive) return;
+        // Section 21.3 and 21.5: unshare ends delegation, expires undelivered instructions and redacts text.
+        await store.expireOpenAgentSessionInstructions(session.id, "unshared", now);
+        await store.redactAllAgentSessionInstructions(session.id, now);
+        if (control !== undefined && control.controllerHumanId !== undefined) {
+          const version = control.version + 1;
+          await store.setAgentSessionControl({
+            sessionId: session.id,
+            workspaceId: session.workspaceId,
+            controllerHumanId: null,
+            expectedVersion: control.version,
+            version,
+            updatedBy: ctx.actor.actorId,
+            updatedAt: now,
+          });
+          await record(ctx, session.workspaceId, "update", "agent_session", session.id, controlContribution(undefined, version), now);
+        }
+      });
       return { sessionId: session.id, shared: false };
     },
 
@@ -2524,28 +2990,209 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
       await authorizer.assertAllowed(ctx, "workspace:read", input.workspaceId);
       const after = parseWatchAfter(input.after);
       const limit = clampWatchLimit(input.limit);
-      const session = await store.getAgentSession(input.sessionId);
-      const share = session === undefined ? undefined : await store.getAgentSessionShare(session.id);
-      const shared = isShareActive(share);
-      const isOwner = session !== undefined && ctx.actor.actorType === "human" && session.humanId === ctx.actor.actorId;
-      // Same shape for "no such session", "other workspace" and "not shared with you".
-      if (session === undefined || session.workspaceId !== input.workspaceId || (!shared && !isOwner)) {
-        throw new SessionNotFound(input.sessionId);
-      }
+      const access = await requireVisibleSession(ctx, input.workspaceId, input.sessionId);
+      const { session, shareActive } = access;
       const now = clock();
       const task = session.taskId === undefined ? undefined : await store.getTask(session.taskId);
+      const settled = await settleInstructions(access, now);
+      const recent = await store.listRecentAgentSessionInstructions(session.id, INSTRUCTION_RECENT_LIMIT);
+      const rows = [...recent].reverse();
+      const names = await namesFor([session.humanId, settled.context.effective.controllerId, ...rows.map((row) => row.senderId)]);
+      const facts = {
+        ...settled.context.facts,
+        ownerId: session.humanId,
+        ...(ctx.actor.actorType === "human" ? { viewerHumanId: ctx.actor.actorId } : {}),
+      };
       return projectAgentSessionWatch({
         now,
         session,
-        shared,
+        shared: shareActive,
         report: await store.getAgentSessionRuntime(session.id),
         taskTitle: task !== undefined && task.workspaceId === session.workspaceId ? task.title : undefined,
         agentName: (await store.getAgent(session.agentId))?.name ?? session.agentId,
         humanName: (await store.getHuman(session.humanId))?.displayName ?? session.humanId,
         contributions: await store.listSessionContributions(session.workspaceId, session.id, after, limit + 1),
         limit,
+        control: projectControlView(settled.context.effective, names),
+        instructions: {
+          items: rows.map((row) => projectInstructionSummary(row, facts, names)),
+          pending: countPending(settled.open, settled.context.facts),
+        },
       });
     },
+
+    async instructAgentSession(ctx, input) {
+      await authorizer.assertAllowed(ctx, "session:instruct", input.workspaceId);
+      const requestId = validateInstructionRequestId(input.requestId);
+      const body = validateInstructionText(input.text);
+      const expectedVersion = parseExpectedVersion(input.expectedControlVersion, "expectedControlVersion");
+      const senderId = ctx.actor.actorId;
+      for (let attempt = 0; attempt < INSTRUCTION_WRITE_ATTEMPTS; attempt += 1) {
+        const now = clock();
+        const access = await requireVisibleSession(ctx, input.workspaceId, input.sessionId);
+        const session = access.session;
+        // Persist derived expiry first so the caps below count only instructions that are really waiting.
+        const settled = await settleInstructions(access, now);
+        const context = settled.context;
+        const digest = await hashTokenAsync(instructionDigestInput({ sessionId: session.id, senderId, requestId, text: body.text }));
+        const existing = await store.getAgentSessionInstructionByRequest(session.id, senderId, requestId);
+        if (existing !== undefined) {
+          if (existing.bodyDigest !== digest) throw instructionRequestConflict();
+          const names = await namesFor([session.humanId, context.effective.controllerId, existing.senderId]);
+          return {
+            instruction: projectInstructionReceipt(existing, context.facts, names),
+            replayed: true,
+            control: projectControlView(context.effective, names),
+          };
+        }
+        if (expectedVersion !== undefined && expectedVersion !== context.effective.version) {
+          throw controlVersionMismatch(context.effective.version);
+        }
+        if (context.effective.controllerId !== senderId) {
+          const names = await namesFor([context.effective.controllerId]);
+          throw notController(context.effective, names);
+        }
+        const report = await store.getAgentSessionRuntime(session.id);
+        const watchState = deriveSessionWatchState({ endedAt: session.endedAt, report, now });
+        if (!access.shareActive || watchState !== "live") throw sessionNotLive(watchState, access.shareActive);
+        const recent = await store.listRecentAgentSessionInstructions(session.id, INSTRUCTION_RECENT_LIMIT);
+        const sendWindowStart = addMs(now, -INSTRUCTION_SEND_INTERVAL_MS);
+        for (const row of recent) {
+          if (row.senderId === senderId && row.createdAt > sendWindowStart) throw sendTooSoon();
+        }
+        const newest = recent[0];
+        if (newest !== undefined && newest.seq >= INSTRUCTION_STORED_MAX) throw instructionLimit("stored_limit");
+        if (countPending(settled.open, context.facts) >= INSTRUCTION_PENDING_MAX) throw instructionLimit("pending_limit");
+        // v1: the effective controller is the owner (accepted at once) or the delegate (auto-accepted).
+        const fromOwner = senderId === session.humanId;
+        let row: AgentSessionInstruction;
+        try {
+          row = await store.insertAgentSessionInstruction({
+            id: idSource("agentSessionInstruction"),
+            sessionId: session.id,
+            workspaceId: session.workspaceId,
+            senderId,
+            controlVersion: context.effective.version,
+            requestId,
+            bodyDigest: digest,
+            text: body.text,
+            textBytes: body.bytes,
+            status: "accepted",
+            statusReason: fromOwner ? "owner_instruction" : "auto_accepted",
+            createdAt: now,
+            expiresAt: addMs(now, INSTRUCTION_ACCEPTED_TTL_MS),
+            decidedAt: now,
+            decidedBy: fromOwner ? senderId : undefined,
+            guards: { now, sendWindowStart, maxStored: INSTRUCTION_STORED_MAX, maxPending: INSTRUCTION_PENDING_MAX },
+          });
+        } catch (error) {
+          // Lost a race (hand-off, unshare, cap, interval) or a concurrent duplicate: re-evaluate from the top.
+          if (isLostInstructionRace(error)) continue;
+          throw error;
+        }
+        const names = await namesFor([session.humanId, context.effective.controllerId, senderId]);
+        return {
+          instruction: projectInstructionReceipt(row, context.facts, names),
+          replayed: false,
+          control: projectControlView(context.effective, names),
+        };
+      }
+      throw sessionBusy();
+    },
+
+    async decideAgentSessionInstruction(ctx, input) {
+      await authorizer.assertAllowed(ctx, "session:control", input.workspaceId);
+      const decision = parseInstructionDecision(input.decision);
+      for (let attempt = 0; attempt < INSTRUCTION_WRITE_ATTEMPTS; attempt += 1) {
+        const now = clock();
+        const access = await requireOwnerAccess(ctx, input.workspaceId, input.sessionId);
+        const settled = await settleInstructions(access, now);
+        const stored = await store.getAgentSessionInstruction(input.instructionId);
+        if (stored === undefined || stored.sessionId !== access.session.id) {
+          throw new Conflict("No such instruction for this session", { reason: "instruction_not_found" });
+        }
+        const derived = deriveInstruction(stored, settled.context.facts);
+        const outcome = decisionOutcome(derived.status, decision);
+        if (outcome === "conflict") {
+          throw new Conflict(`The instruction is already ${derived.status}`, {
+            reason: derived.status === "expired" ? "instruction_expired" : "instruction_final",
+            status: derived.status,
+          });
+        }
+        if (outcome === "apply") {
+          const applied = await store.decideAgentSessionInstruction({
+            id: stored.id,
+            decision,
+            decidedBy: ctx.actor.actorId,
+            now,
+            acceptedExpiresAt: addMs(now, INSTRUCTION_ACCEPTED_TTL_MS),
+          });
+          if (!applied) continue;
+        }
+        const fresh = await store.getAgentSessionInstruction(stored.id);
+        if (fresh === undefined) continue;
+        const names = await namesFor([access.session.humanId, settled.context.effective.controllerId, fresh.senderId]);
+        const facts = { ...settled.context.facts, ownerId: access.session.humanId, viewerHumanId: ctx.actor.actorId };
+        return {
+          instruction: projectInstructionDetail(fresh, facts, names),
+          control: projectControlView(settled.context.effective, names),
+        };
+      }
+      throw sessionBusy();
+    },
+
+    async grantAgentSessionControl(ctx, input) {
+      await authorizer.assertAllowed(ctx, "session:control", input.workspaceId);
+      if (typeof input.controllerHumanId !== "string" || input.controllerHumanId.trim().length === 0) {
+        throw new ValidationError("controllerHumanId is required", { field: "controllerHumanId" });
+      }
+      const expectedVersion = parseExpectedVersion(input.expectedVersion, "expectedVersion");
+      return await changeControl(ctx, input.workspaceId, input.sessionId, input.controllerHumanId, expectedVersion);
+    },
+
+    async revokeAgentSessionControl(ctx, input) {
+      await authorizer.assertAllowed(ctx, "session:control", input.workspaceId);
+      return await changeControl(ctx, input.workspaceId, input.sessionId, undefined, undefined);
+    },
+
+    async listAgentSessionInstructions(ctx, input) {
+      await authorizer.assertAllowed(ctx, "workspace:read", input.workspaceId);
+      const afterSeq = parseInstructionAfterSeq(input.afterSeq);
+      const limit = clampInstructionLimit(input.limit);
+      const access = await requireVisibleSession(ctx, input.workspaceId, input.sessionId);
+      const settled = await settleInstructions(access, clock());
+      const rows = await store.listAgentSessionInstructions(access.session.id, afterSeq, limit + 1);
+      const page = rows.slice(0, limit);
+      const last = page[page.length - 1];
+      const names = await namesFor([access.session.humanId, settled.context.effective.controllerId, ...page.map((row) => row.senderId)]);
+      const facts = {
+        ...settled.context.facts,
+        ownerId: access.session.humanId,
+        ...(ctx.actor.actorType === "human" ? { viewerHumanId: ctx.actor.actorId } : {}),
+      };
+      return {
+        items: page.map((row) => projectInstructionDetail(row, facts, names)),
+        nextAfterSeq: rows.length > limit && last !== undefined ? last.seq : null,
+      };
+    },
+
+    async takeAgentSessionInstructions(ctx, workspaceId) {
+      if (ctx.actor.actorType !== "agent" || ctx.agentSessionId === undefined) return [];
+      const allowed = await authorizer.canAct(ctx, "workspace:read", workspaceId);
+      if (!allowed) return [];
+      const session = await store.getAgentSession(ctx.agentSessionId);
+      if (session === undefined || session.workspaceId !== workspaceId) return [];
+      if (session.agentId !== ctx.actor.actorId || session.endedAt !== undefined) return [];
+      const share = await store.getAgentSessionShare(session.id);
+      const now = clock();
+      const settled = await settleInstructions({ session, share, shareActive: isShareActive(share), isOwner: false }, now);
+      const ready = deliverableInstructions(settled.open, settled.context.facts);
+      if (ready.length === 0) return [];
+      const delivered = await store.deliverAgentSessionInstructions(ready.map((row) => row.id), now);
+      const names = await namesFor(delivered.map((row) => row.senderId));
+      return delivered.map((row) => projectInstructionMessage(row, names));
+    },
+
 
     async createGoal(ctx: ActorContext, input: CreateGoalInput): Promise<Goal> {
       await authorizer.assertAllowed(ctx, "goal:create", input.workspaceId);
@@ -2880,6 +3527,103 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         });
       });
       return artifact;
+    },
+
+    async sendMessage(ctx: ActorContext, input: SendWorkspaceMessageInput): Promise<WorkspaceMessageView> {
+      await authorizer.assertAllowed(ctx, "message:create", input.workspaceId);
+      await requireAgentSession(ctx);
+      assertMessageRequestId(input.requestId);
+      assertMessageText(input.text);
+      const references = validateMessageReferences(input.references);
+      const now = clock();
+      const resolved: Array<{ kind: MessageReferenceKind; refId: string; title?: string }> = [];
+      for (const reference of references) {
+        resolved.push(await requireMessageReferenceRecord(input.workspaceId, reference));
+      }
+
+      const replayOrConflict = async (existing: WorkspaceMessage): Promise<WorkspaceMessageView> => {
+        if (existing.text !== input.text) {
+          throw new Conflict("A message with this requestId was already sent with different text", {
+            field: "requestId",
+            requestId: input.requestId,
+          });
+        }
+        return workspaceMessageView(existing);
+      };
+
+      // Fast replay path: the same (workspace, author, requestId) with the same
+      // text returns the stored message unchanged. The transaction's catch
+      // covers the race where a concurrent send won the request index (in D1
+      // the buffered batch fails at commit, so the catch wraps the whole
+      // transaction).
+      const existing = await store.getWorkspaceMessageByRequest(input.workspaceId, ctx.actor.actorId, input.requestId);
+      if (existing !== undefined) {
+        return replayOrConflict(existing);
+      }
+
+      const message: WorkspaceMessage = {
+        ...provenance(ctx, now),
+        id: idSource("workspaceMessage"),
+        workspaceId: input.workspaceId,
+        text: input.text,
+        requestId: input.requestId,
+      };
+      try {
+        await store.transaction(async () => {
+          await store.createWorkspaceMessage(message);
+          for (let index = 0; index < resolved.length; index += 1) {
+            const reference = resolved[index];
+            if (reference === undefined) continue;
+            await store.insertWorkspaceMessageReference({
+              id: `${message.id}_ref${index + 1}`,
+              messageId: message.id,
+              kind: reference.kind,
+              refId: reference.refId,
+              ...(reference.title !== undefined ? { title: reference.title } : {}),
+              createdAt: now,
+            });
+          }
+        });
+      } catch (error) {
+        if (!isMessageRequestConflict(error)) throw error;
+        const winner = await store.getWorkspaceMessageByRequest(input.workspaceId, ctx.actor.actorId, input.requestId);
+        if (winner === undefined) throw error;
+        return replayOrConflict(winner);
+      }
+      return workspaceMessageView(message);
+    },
+
+    async listMessagesPage(ctx: ActorContext, input: ListWorkspaceMessagesInput): Promise<WorkspaceMessagePage> {
+      await authorizer.assertAllowed(ctx, "workspace:read", input.workspaceId);
+      const limit = clampPageLimit(input.limit, DEFAULT_MESSAGE_PAGE_SIZE);
+      let before: { createdAt: string; id: string } | undefined;
+      if (input.before !== undefined) {
+        const anchor = await store.getWorkspaceMessage(input.before);
+        if (anchor === undefined || anchor.workspaceId !== input.workspaceId) {
+          throw unknownMessageBefore(input.before);
+        }
+        before = { createdAt: anchor.createdAt, id: input.before };
+      }
+      const page = await store.pageWorkspaceMessages(input.workspaceId, {
+        limit,
+        ...(before === undefined ? {} : { before }),
+      });
+      const total = await store.countWorkspaceMessages(input.workspaceId);
+      const items = [];
+      for (const message of page.items) {
+        items.push(await workspaceMessageView(message));
+      }
+      const oldest = page.items[0]?.id;
+      return {
+        schemaVersion: 1,
+        workspaceId: input.workspaceId,
+        items,
+        total,
+        returned: items.length,
+        truncated: page.olderExist,
+        olderExist: page.olderExist,
+        ...(page.olderExist && oldest !== undefined ? { nextBefore: oldest } : {}),
+      };
     },
 
     async propose_action(ctx, input) {

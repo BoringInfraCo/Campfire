@@ -13,6 +13,11 @@ export const SESSION_HOST_USAGE = [
   "campfire session reconcile --output json",
   "campfire session share <sessionId> [--workspace <id>] --output human|json",
   "campfire session unshare <sessionId> [--workspace <id>] --output human|json",
+  "campfire session instruct <sessionId> (--text <text> | --stdin) [--request-id <id>] [--expected-control-version <n>] [--workspace <id>] --output human|json",
+  "campfire session grant <sessionId> --to <humanId> [--expected-version <n>] [--workspace <id>] --output human|json",
+  "campfire session revoke <sessionId> [--workspace <id>] --output human|json",
+  "campfire session decide <sessionId> <instructionId> accept|decline [--workspace <id>] --output human|json",
+  "campfire session instructions <sessionId> [--after-seq <n>] [--limit <n>] [--workspace <id>] --output human|json",
   "campfire sessions <workspace> --output human|json",
 ] as const;
 
@@ -26,6 +31,9 @@ export function formatSessionHostHelp(): string {
     "This slice launches Codex, Claude Code, or OpenCode in Terminal.app, prepares an independently gated embedded launch, or prints a copy-launch command.",
     "Embedded launch requires CAMPFIRE_EMBEDDED_TERMINAL=1.",
     "A --worktree path must already exist inside the repository. Campfire does not create or delete worktrees.",
+    "Instructions are attributed text that the session's agent picks up the next time it reads Campfire; they are not remote control and not instant.",
+    "The owner's agent treats an instruction as an untrusted suggestion from a named teammate. Campfire never claims the agent read or followed it.",
+    "Prefer --stdin over --text so the instruction does not appear in your shell history or process list.",
     "The prepare receipt never includes a repository path, credential, environment, or provider config.",
   ].join("\n");
 }

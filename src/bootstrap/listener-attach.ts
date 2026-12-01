@@ -9,6 +9,7 @@ import type { CampfireRuntime } from "../runtime.js";
 import { ValidationError } from "../domain/errors.js";
 import type { ActorContext } from "../service/authorization.js";
 import { startLocalWorkspace, type RunningLocalWorkspace } from "./local-workspace.js";
+import type { OperatorDatabase } from "./operator-database.js";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 400;
 
@@ -45,6 +46,8 @@ export interface OpenLocalListenerInput {
   portPinned: boolean;
   /** True only when the user passed --viewer-port. */
   viewerPortPinned: boolean;
+  /** Passed to the Viewer of a listener this process starts. */
+  operator?: OperatorDatabase;
   probe?: (url: string) => Promise<string | undefined>;
   start?: typeof startLocalWorkspace;
 }
@@ -78,6 +81,7 @@ function listenOptions(input: OpenLocalListenerInput, httpPort: number, viewerPo
     httpPort,
     viewerHost: input.httpHost,
     viewerPort,
+    ...(input.operator === undefined ? {} : { operator: input.operator }),
   };
 }
 

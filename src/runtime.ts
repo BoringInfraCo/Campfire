@@ -10,7 +10,7 @@ import { loadConfig } from "./config.js";
 import type { CampfireConfig } from "./config.js";
 import { createCampfireService } from "./service/campfire-service.js";
 import type { CampfireService } from "./service/service.js";
-import { openSqliteStore } from "./store/sqlite-store.js";
+import { openSnapshotSqliteStore, openSqliteStore } from "./store/sqlite-store.js";
 import type { CampfireStore } from "./store/store.js";
 
 export interface CampfireRuntime {
@@ -21,7 +21,15 @@ export interface CampfireRuntime {
 }
 
 export function createRuntime(config: CampfireConfig = loadConfig()): CampfireRuntime {
-  const store = openSqliteStore(config.databasePath);
+  return composeRuntime(config, openSqliteStore(config.databasePath));
+}
+
+/** A runtime that can read the database but cannot change the file. */
+export function createSnapshotRuntime(config: CampfireConfig): CampfireRuntime {
+  return composeRuntime(config, openSnapshotSqliteStore(config.databasePath));
+}
+
+function composeRuntime(config: CampfireConfig, store: CampfireStore): CampfireRuntime {
   const service = createCampfireService({ store });
   return {
     config,

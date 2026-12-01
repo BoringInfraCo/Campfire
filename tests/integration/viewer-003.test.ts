@@ -379,6 +379,8 @@ describe("viewer 003 read-only boundary", () => {
       "get_agent_session_watch",
       "get_workspace_attention",
       "get_action_proposal",
+      // Workspace conversation: the Viewer reads messages; it still refuses every write.
+      "list_messages",
     ]);
     for (const method of VIEWER_READ_METHODS) {
       expect(isViewerReadMethod(method)).toBe(true);
@@ -390,6 +392,7 @@ describe("viewer 003 read-only boundary", () => {
       "create_task",
       "update_task",
       "add_artifact",
+      "add_message",
     ]) {
       expect(isViewerReadMethod(method)).toBe(false);
     }

@@ -195,9 +195,41 @@ async function teamFromWorkspace(call: HostedCall, workspaceId: string): Promise
 
 function admittedTeamRequired(): ValidationError {
   return new ValidationError(
-    "Campfire could not see this hosted human's team. Pass --team only when it is the team this human already belongs to. No workspace was created.",
+    "Campfire could not tell which team this hosted account belongs to. No workspace was created.",
     { field: "team", nextAction: "use_admitted_team" },
   );
+}
+
+/** Enough to notice a second team without spending a day's hosted reads. */
+const MAX_TEAM_PROBES = 10;
+
+/**
+ * The acting identity's team when no flag names it: the current workspace's team,
+ * otherwise the one team shared by the workspaces this identity can see. More than
+ * one is refused rather than guessed.
+ */
+export async function visibleTeamId(call: HostedCall, currentWorkspaceId?: string): Promise<string> {
+  if (currentWorkspaceId !== undefined) {
+    const current = await teamFromWorkspace(call, currentWorkspaceId);
+    if (current === undefined) throw admittedTeamRequired();
+    return current;
+  }
+  const listed = await call("list_workspaces") as Array<{ id?: unknown }>;
+  const teams = new Set<string>();
+  for (const entry of listed.slice(0, MAX_TEAM_PROBES)) {
+    if (typeof entry.id !== "string") continue;
+    const teamId = await teamFromWorkspace(call, entry.id);
+    if (teamId !== undefined) teams.add(teamId);
+  }
+  if (teams.size > 1) {
+    throw new ValidationError(
+      "This account can see workspaces from more than one team, so Campfire will not guess which one should own the new workspace. No workspace was created.",
+      { field: "team", nextAction: "use_admitted_team" },
+    );
+  }
+  const [only] = teams;
+  if (only === undefined) throw admittedTeamRequired();
+  return only;
 }
 
 async function hostedTeamId(call: HostedCall, explicit: string | undefined, currentWorkspaceId?: string): Promise<string> {
@@ -290,7 +322,8 @@ async function hostedTokenCall(
 }
 
 function enrollHarness(agents: ProfileAgent[]): EnrollmentHarness {
-  const names = new Set(agents.map((agent) => agent.harness));
+  // Only a harness that can enroll hosted counts. A profile may also record others.
+  const names = new Set(agents.map((agent) => agent.harness).filter((name) => name === "codex" || name === "opencode"));
   if (names.size === 1 && names.has("opencode")) return "opencode";
   return "codex";
 }

@@ -26,6 +26,10 @@ const SAFETY_WRITES = new Set([
   "revoke_token",
   "end_agent_session",
   "unshare_agent_session",
+  // SES-001 A3: taking control back and the owner's accept/decline are safety writes, never capped.
+  // instruct_agent_session and grant_agent_session_control stay default counted writes.
+  "revoke_agent_session_control",
+  "decide_agent_session_instruction",
   "cancel_action",
 ]);
 const CONTENT_READS = new Set([
@@ -39,6 +43,11 @@ const CONTENT_READS = new Set([
   "list_agent_sessions", "report_agent_session_runtime",
   // SES-001 A2: the owner-shared watch is a content read. share_agent_session stays a default write.
   "get_agent_session_watch",
+  // SES-001 A3: the instruction history is a content read.
+  "list_agent_session_instructions",
+  // Workspace conversation: reading messages is a content read, not a write.
+  // add_message stays a default counted write until a plan reclassifies it.
+  "list_messages",
 ]);
 
 export function alphaUsageCategory(method: string): AlphaUsageCategory | undefined {

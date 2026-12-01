@@ -44,6 +44,14 @@ export const INTENT_METHODS = [
   "retire_decision",
   "add_finding",
   "issue_enrollment_invitation",
+  // SES-001 A3: the desktop writes attributed instructions and control hand-off through the bridge.
+  "instruct_agent_session",
+  "decide_agent_session_instruction",
+  "grant_agent_session_control",
+  "revoke_agent_session_control",
+  // Workspace conversation: the desktop's bounded send. Reading stays on the
+  // Viewer channel; list_messages is deliberately not an intent.
+  "add_message",
 ] as const;
 
 export type IntentMethod = (typeof INTENT_METHODS)[number];
@@ -98,6 +106,34 @@ export const INTENT_METHOD_PARAMS: Record<IntentMethod, readonly IntentParamSpec
   issue_enrollment_invitation: [
     { name: "workspaceId", required: true },
     { name: "requestId", required: false },
+  ],
+  instruct_agent_session: [
+    { name: "workspaceId", required: true },
+    { name: "sessionId", required: true },
+    { name: "requestId", required: true },
+    { name: "text", required: true },
+    { name: "expectedControlVersion", required: false },
+  ],
+  decide_agent_session_instruction: [
+    { name: "workspaceId", required: true },
+    { name: "sessionId", required: true },
+    { name: "instructionId", required: true },
+    { name: "decision", required: true },
+  ],
+  grant_agent_session_control: [
+    { name: "workspaceId", required: true },
+    { name: "sessionId", required: true },
+    { name: "controllerHumanId", required: true },
+    { name: "expectedVersion", required: false },
+  ],
+  revoke_agent_session_control: [
+    { name: "workspaceId", required: true },
+    { name: "sessionId", required: true },
+  ],
+  add_message: [
+    { name: "workspaceId", required: true },
+    { name: "requestId", required: true },
+    { name: "text", required: true },
   ],
 };
 

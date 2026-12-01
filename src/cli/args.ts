@@ -36,6 +36,7 @@ const BOOLEAN_FLAGS = new Set([
   "version",
   "opentui",
   "classic",
+  "stdin",
 ]);
 
 export function parseArgs(argv: string[]): ParsedArgs {

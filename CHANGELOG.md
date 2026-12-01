@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.36.0
+
+- A local-only workspace can be created beside a published read-only backup. It is stored in a second database next to that backup. The backup is not rewritten, and nothing is copied out of it. When the hosted account belongs to one team, `create-workspace` uses that team without a flag.
+- Sessions open on this Mac can be filed into one local This Mac workspace.
+- A teammate who holds control of a shared session can send one bounded instruction, and the owner can take control back. Workspace members can add and list bounded messages. Hosted use of those two needs D1 migrations `0017_agent_session_instructions.sql` and `0018_workspace_messages.sql`. This release does not apply them and does not deploy the Worker. The production hosted service stays on v1.35.0 until that separate step.
+- NOT OBSERVED: a two-person run of control hand-off or messages, production concurrency, and creating a workspace from the desktop app against this exact release. Homebrew and Nix stay on the published v1.35.0 archives until the v1.36.0 checksums exist.
+
 ## 1.35.0
 
 - **Required operator action:** D1 migration `0016_agent_session_shares.sql` must be applied before the Worker is deployed. It is additive. A Worker rollback does not undo D1 state.

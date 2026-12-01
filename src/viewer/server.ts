@@ -4,6 +4,8 @@
  * The browser never receives a token. Identity is bound by the process that
  * calls startCampfireViewer (CLI local SQLite actor or CAMPFIRE_URL + token).
  * Writes are rejected before options.call so the Viewer cannot mutate state.
+ * The one exception is the local device session mirror, which a native client
+ * on this machine may post to a loopback Viewer over a local backend.
  */
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -11,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installedCampfireVersion } from "../bootstrap/version.js";
 import { CampfireError, type CampfireErrorCode } from "../domain/errors.js";
+import { assertLocalDeviceProfile } from "../domain/session-runtime.js";
 import type { WorkspaceContext } from "../service/service.js";
 import { GENERATED_VIEW_CSP, renderGeneratedWorkspaceView } from "./generated-workspace-view.js";
 import { projectViewerRecordHistory } from "./history-view.js";
@@ -54,11 +57,24 @@ export const VIEWER_READ_METHODS = [
   // FAC-001 slice 3. Reads only. No propose, review, cancel, reserve, or receipt write.
   "get_workspace_attention",
   "get_action_proposal",
+  // Workspace conversation. Reads only; the Viewer still refuses every write,
+  // including add_message.
+  "list_messages",
 ] as const;
 
 export type ViewerReadMethod = (typeof VIEWER_READ_METHODS)[number];
 
+/**
+ * Local device mirror. The only writes the Viewer forwards, and not part of the
+ * hosted catalog. A browser, a non-loopback bind and a remote backend are all
+ * rejected before options.call.
+ */
+export const VIEWER_DEVICE_METHODS = ["ensure_device_workspace", "observe_device_session"] as const;
+
+export type ViewerDeviceMethod = (typeof VIEWER_DEVICE_METHODS)[number];
+
 const VIEWER_READ_METHOD_SET: ReadonlySet<string> = new Set(VIEWER_READ_METHODS);
+const VIEWER_DEVICE_METHOD_SET: ReadonlySet<string> = new Set(VIEWER_DEVICE_METHODS);
 
 const MAX_BODY_BYTES = 1_048_576;
 
@@ -91,6 +107,12 @@ export interface ViewerServerOptions {
    * Omitted means local.
    */
   workspaceHint?: "local" | "joined";
+  /**
+   * "local" states that `call` is the in-process local service, which enables
+   * the device mirror. Omitted or "remote" rejects those methods before
+   * options.call, so a post is never proxied to another server.
+   */
+  deviceProfileMode?: "local" | "remote";
 }
 
 export interface RunningViewer {
@@ -107,6 +129,29 @@ interface CallBody {
 
 export function isViewerReadMethod(value: string): value is ViewerReadMethod {
   return VIEWER_READ_METHOD_SET.has(value);
+}
+
+export function isViewerDeviceMethod(value: string): value is ViewerDeviceMethod {
+  return VIEWER_DEVICE_METHOD_SET.has(value);
+}
+
+/**
+ * The Host check stops DNS rebinding but not a page that posts to the loopback
+ * address itself. Browsers send Origin on every POST, and a JSON content type
+ * cannot cross origins without a preflight this server never grants. A native
+ * client sends no Origin.
+ */
+export function assertDeviceWriteRequest(req: Pick<IncomingMessage, "headers">, host: string): void {
+  if (!isLoopbackHost(host)) {
+    throw new CampfireError("Unauthorized", "Device session mirror is served only on a loopback Viewer");
+  }
+  if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) {
+    throw new CampfireError("Unauthorized", "Device session mirror does not accept browser requests");
+  }
+  const mediaType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    throw new CampfireError("Unauthorized", "Device session mirror requires a JSON content type");
+  }
 }
 
 /** Loopback-only by default. Anything else requires --allow-remote. */
@@ -411,7 +456,18 @@ export async function startCampfireViewer(options: ViewerServerOptions): Promise
       return;
     }
     const method = parsed.method.trim();
-    if (!isViewerReadMethod(method)) {
+    if (isViewerDeviceMethod(method)) {
+      try {
+        assertDeviceWriteRequest(req, host);
+        assertLocalDeviceProfile({ mode: options.deviceProfileMode === "local" ? "local" : "remote" });
+      } catch (error) {
+        if (error instanceof CampfireError) {
+          fail(res, statusFor(error.code, false), error.code, error.message);
+          return;
+        }
+        throw error;
+      }
+    } else if (!isViewerReadMethod(method)) {
       fail(res, 403, "Unauthorized", "Viewer is read-only");
       return;
     }

@@ -8,8 +8,9 @@
 import { Unauthorized, ValidationError } from "../domain/errors.js";
 import type { ContextBudget } from "../domain/context-policy.js";
 import type { ActorRef, ArtifactType, FindingEvidenceRelation, ParticipantRole } from "../domain/types.js";
+import { MESSAGE_REFERENCE_KINDS } from "../domain/types.js";
 import type { ActorContext } from "../service/authorization.js";
-import type { CampfireService, ListWorkspaceObjectsInput } from "../service/service.js";
+import type { CampfireService, ListWorkspaceMessagesInput, ListWorkspaceObjectsInput, SendWorkspaceMessageInput } from "../service/service.js";
 
 import { normalizeIssueEnrollmentInput, normalizeListEnrollmentInvitationsInput, normalizeInvitationLookup, normalizeEnrollOwnedAgentInput } from "../domain/enrollment.js";
 import { readOptionalIdentifier } from "../service/workspace-create.js";
@@ -50,6 +51,11 @@ export const CAMPFIRE_HTTP_METHODS = [
   "share_agent_session",
   "unshare_agent_session",
   "get_agent_session_watch",
+  "instruct_agent_session",
+  "decide_agent_session_instruction",
+  "grant_agent_session_control",
+  "revoke_agent_session_control",
+  "list_agent_session_instructions",
   "create_goal",
   "update_goal",
   "add_finding",
@@ -65,6 +71,8 @@ export const CAMPFIRE_HTTP_METHODS = [
   "create_task",
   "update_task",
   "add_artifact",
+  "add_message",
+  "list_messages",
   "create_human",
   "create_agent",
   "issue_token",
@@ -309,6 +317,38 @@ function requireActorRef(params: Record<string, unknown>): ActorRef {
   return actor;
 }
 
+/** Closed-kind references a message may carry. Shape only; existence is the service's check. */
+function messageReferenceList(
+  params: Record<string, unknown>,
+): Array<{ kind: (typeof MESSAGE_REFERENCE_KINDS)[number]; id: string; title?: string }> | undefined {
+  if (params.references === undefined) return undefined;
+  if (!Array.isArray(params.references)) {
+    throw new ValidationError("references must be an array", { field: "references" });
+  }
+  return params.references.map((item, index) => {
+    if (!isRecord(item)) {
+      throw new ValidationError("references item must be an object", { field: "references", index });
+    }
+    const kind = item.kind;
+    const id = item.id;
+    if (typeof kind !== "string" || kind.trim().length === 0) {
+      throw new ValidationError("references.kind is required", { field: "references.kind", index });
+    }
+    if (typeof id !== "string" || id.trim().length === 0) {
+      throw new ValidationError("references.id is required", { field: "references.id", index });
+    }
+    const title = item.title;
+    if (title !== undefined && title !== null && typeof title !== "string") {
+      throw new ValidationError("references.title must be a string", { field: "references.title", index });
+    }
+    return {
+      kind: requireEnum(kind, MESSAGE_REFERENCE_KINDS, "references.kind"),
+      id,
+      ...(typeof title === "string" && title.length > 0 ? { title } : {}),
+    };
+  });
+}
+
 function findingEvidenceList(
   params: Record<string, unknown>,
 ): Array<{ artifactId: string; relation: FindingEvidenceRelation; note?: string }> | undefined {
@@ -469,6 +509,22 @@ export function dispatchCampfireMethod(
   method: string,
   params: Record<string, unknown> = {},
 ): unknown {
+  // Local device mirror. These names stay off CAMPFIRE_HTTP_METHODS so the
+  // hosted catalog, async worker, and alpha usage meter do not proxy them.
+  if (method === "ensure_device_workspace") {
+    return service.ensureDeviceWorkspace(ctx, {});
+  }
+  if (method === "observe_device_session") {
+    const input = {
+      workspaceId: str(params, "workspaceId"),
+      harness: str(params, "harness"),
+      externalKey: str(params, "externalKey"),
+      title: str(params, "title"),
+      state: str(params, "state"),
+    };
+    const folderName = optionalStr(params, "folderName");
+    return service.observeDeviceSession(ctx, folderName === undefined ? input : { ...input, folderName });
+  }
   if (!isCampfireHttpMethod(method)) {
     throw new ValidationError(`Unknown method: ${method}`, { field: "method", method });
   }
@@ -506,7 +562,12 @@ export function dispatchCampfireMethod(
       if (budget !== undefined) options.budget = budget;
       const participants = participantsOption(params);
       if (participants !== undefined) options.participants = participants;
-      return service.getWorkspaceContext(ctx, str(params, "workspaceId"), options);
+      const workspaceId = str(params, "workspaceId");
+      const context = service.getWorkspaceContext(ctx, workspaceId, options);
+      // SES-001 A3 agent pull: the key exists only when this agent session has accepted instructions to
+      // fetch, so every other response is byte-identical to before. Marks them delivered.
+      const sessionInstructions = service.takeAgentSessionInstructions(ctx, workspaceId);
+      return sessionInstructions.length === 0 ? context : { ...context, sessionInstructions };
     }
     case "get_workspace_changes": {
       const input: { workspaceId: string; after: string; limit?: number } = {
@@ -699,6 +760,50 @@ export function dispatchCampfireMethod(
       if (limit !== undefined) input.limit = limit;
       return service.getAgentSessionWatch(ctx, input);
     }
+    case "instruct_agent_session": {
+      const input: { workspaceId: string; sessionId: string; requestId: string; text: string; expectedControlVersion?: number } = {
+        workspaceId: str(params, "workspaceId"),
+        sessionId: str(params, "sessionId"),
+        requestId: str(params, "requestId"),
+        text: rawString(params, "text"),
+      };
+      const expected = optionalNum(params, "expectedControlVersion");
+      if (expected !== undefined) input.expectedControlVersion = expected;
+      return service.instructAgentSession(ctx, input);
+    }
+    case "decide_agent_session_instruction":
+      return service.decideAgentSessionInstruction(ctx, {
+        workspaceId: str(params, "workspaceId"),
+        sessionId: str(params, "sessionId"),
+        instructionId: str(params, "instructionId"),
+        decision: requireEnum(str(params, "decision"), ["accept", "decline"] as const, "decision"),
+      });
+    case "grant_agent_session_control": {
+      const input: { workspaceId: string; sessionId: string; controllerHumanId: string; expectedVersion?: number } = {
+        workspaceId: str(params, "workspaceId"),
+        sessionId: str(params, "sessionId"),
+        controllerHumanId: str(params, "controllerHumanId"),
+      };
+      const expected = optionalNum(params, "expectedVersion");
+      if (expected !== undefined) input.expectedVersion = expected;
+      return service.grantAgentSessionControl(ctx, input);
+    }
+    case "revoke_agent_session_control":
+      return service.revokeAgentSessionControl(ctx, {
+        workspaceId: str(params, "workspaceId"),
+        sessionId: str(params, "sessionId"),
+      });
+    case "list_agent_session_instructions": {
+      const input: { workspaceId: string; sessionId: string; afterSeq?: number; limit?: number } = {
+        workspaceId: str(params, "workspaceId"),
+        sessionId: str(params, "sessionId"),
+      };
+      const afterSeq = optionalNum(params, "afterSeq");
+      if (afterSeq !== undefined) input.afterSeq = afterSeq;
+      const limit = passthroughLimit(params);
+      if (limit !== undefined) input.limit = limit;
+      return service.listAgentSessionInstructions(ctx, input);
+    }
     case "create_goal":
       return service.createGoal(ctx, {
         workspaceId: str(params, "workspaceId"),
@@ -801,6 +906,24 @@ export function dispatchCampfireMethod(
         uriOrPath: str(params, "uriOrPath"),
         metadata: optionalMetadata(params),
       });
+    case "add_message": {
+      const input: SendWorkspaceMessageInput = {
+        workspaceId: str(params, "workspaceId"),
+        requestId: str(params, "requestId"),
+        text: rawString(params, "text"),
+      };
+      const references = messageReferenceList(params);
+      if (references !== undefined) input.references = references;
+      return service.sendMessage(ctx, input);
+    }
+    case "list_messages": {
+      const input: ListWorkspaceMessagesInput = { workspaceId: str(params, "workspaceId") };
+      const before = optionalStr(params, "before");
+      if (before !== undefined) input.before = before;
+      const limit = passthroughLimit(params);
+      if (limit !== undefined) input.limit = limit;
+      return service.listMessagesPage(ctx, input);
+    }
     case "create_human":
       return service.createHuman(ctx, {
         teamId: str(params, "teamId"),

@@ -28,6 +28,13 @@ export type FindingCurrentness = "current" | "superseded" | "withdrawn";
 export const FINDING_EVIDENCE_RELATIONS = ["supports", "contradicts"] as const;
 export type FindingEvidenceRelation = (typeof FINDING_EVIDENCE_RELATIONS)[number];
 export type FindingTransitionKind = "superseded" | "withdrawn";
+/**
+ * The closed workspace-message reference vocabulary. Exported as a value so the
+ * service validator, the HTTP dispatch, and tests enumerate the same set
+ * instead of drifting.
+ */
+export const MESSAGE_REFERENCE_KINDS = ["task", "decision", "finding", "artifact", "agent_session"] as const;
+export type MessageReferenceKind = (typeof MESSAGE_REFERENCE_KINDS)[number];
 export type DecisionTransitionKind = "superseded" | "rejected";
 export type ParticipantRole = "owner" | "member" | "agent" | "viewer";
 
@@ -98,6 +105,12 @@ export interface AgentSession {
   harness: string;
   startedAt: string;
   endedAt?: string;
+  /** Stable local mirror key. Not published. */
+  externalKey?: string;
+  /** Title observed from the harness. Not a path. */
+  observedTitle?: string;
+  /** Last path component only. Not published. */
+  folderName?: string;
 }
 
 export interface Workspace {
@@ -215,6 +228,39 @@ export interface Artifact extends Provenance {
   title: string;
   uriOrPath: string;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * One workspace message. Conversation, not a work mutation: sending a message
+ * records no Contribution, no domain event, and no outbox webhook, so the
+ * activity audit feed stays about durable work state. Append-only in v1: there
+ * is no edit and no delete, and messages live with the workspace (workspace
+ * deletion cascades). `createdBy`/`agentSessionId`/`createdAt` are the
+ * provenance; the read view decorates `author` with the actor's stored display
+ * name and attaches reference rows from `workspace_message_references`.
+ */
+export interface WorkspaceMessage extends Provenance {
+  id: string;
+  workspaceId: string;
+  text: string;
+  /**
+   * The send's idempotency key, stored but not part of the read wire shape:
+   * unique per workspace and author, so a replay returns the original message
+   * and a changed text conflicts.
+   */
+  requestId?: string;
+  /** Read decoration. Reference rows live in their own table. */
+  references?: MessageReference[];
+}
+
+/** A message's pointer at one shared record. `refId` is the referenced record's id. */
+export interface MessageReference {
+  id: string;
+  messageId: string;
+  kind: MessageReferenceKind;
+  refId: string;
+  title?: string;
+  createdAt: string;
 }
 
 export type ContributionAction =

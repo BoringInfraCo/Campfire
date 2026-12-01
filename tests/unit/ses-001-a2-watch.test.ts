@@ -239,7 +239,8 @@ describe.each<Kind>(["sync", "d1"])("SES-001 A2 owner-shared session watch (%s)"
       runtime: { state: "unknown" },
     });
     expect(page1.session.endedAt).toBeUndefined();
-    expect(Object.keys(page1).sort()).toEqual(["activity", "serverTime", "session"]);
+    // A3 adds control and instructions additively; the A2 keys are unchanged.
+    expect(Object.keys(page1).sort()).toEqual(["activity", "control", "instructions", "serverTime", "session"]);
     const items1 = page1.activity.items as Array<{ position: number; type: string; summary: string; createdAt: string }>;
     expect(items1).toHaveLength(2);
     expect(items1[0]!.position).toBeLessThan(items1[1]!.position);

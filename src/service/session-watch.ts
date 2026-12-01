@@ -7,7 +7,7 @@
 import { deriveSessionRuntimeState, type AgentSessionRuntimeReport } from "../domain/session-runtime.js";
 import { boundWatchText, deriveSessionWatchState, projectWatchActivityItem } from "../domain/session-watch.js";
 import type { AgentSession, Contribution } from "../domain/types.js";
-import type { AgentSessionWatch } from "./service.js";
+import type { AgentSessionControlView, AgentSessionInstructionSummary, AgentSessionWatch } from "./service.js";
 
 export interface SessionWatchFacts {
   now: string;
@@ -20,6 +20,9 @@ export interface SessionWatchFacts {
   /** Up to `limit + 1` contributions after the cursor, oldest first. */
   contributions: Contribution[];
   limit: number;
+  /** SES-001 A3: already authorized, already filtered for this viewer. */
+  control: AgentSessionControlView;
+  instructions: { items: AgentSessionInstructionSummary[]; pending: number };
 }
 
 export function projectAgentSessionWatch(facts: SessionWatchFacts): AgentSessionWatch {
@@ -54,5 +57,7 @@ export function projectAgentSessionWatch(facts: SessionWatchFacts): AgentSession
       items: page.map(projectWatchActivityItem),
       nextCursor: more && last !== undefined ? last.appendPosition : null,
     },
+    control: facts.control,
+    instructions: facts.instructions,
   };
 }

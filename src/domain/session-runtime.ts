@@ -8,8 +8,12 @@ import { Conflict, ValidationError } from "./errors.js";
  * bytes, paths, or credentials. Server time decides freshness.
  */
 
-export const SESSION_RUNTIME_STATES = ["starting", "running", "stopping", "exited", "failed"] as const;
+export const SESSION_RUNTIME_STATES = ["starting", "running", "idle", "stopping", "exited", "failed"] as const;
 export type SessionRuntimeState = (typeof SESSION_RUNTIME_STATES)[number];
+
+/** States a local device mirror may report. idle is non-final, same lease as running. */
+export const DEVICE_OBSERVED_STATES = ["running", "idle", "exited"] as const;
+export type DeviceObservedState = (typeof DEVICE_OBSERVED_STATES)[number];
 
 export const SESSION_FAILURE_KINDS = [
   "spawn_failed",
@@ -39,7 +43,8 @@ const FAILURE_ALIASES: Record<string, SessionFailureKind> = {
 export interface AgentSessionRuntimeReport {
   sessionId: string;
   workspaceId: string;
-  taskId: string;
+  /** Absent for a device mirror that is not attached to a task. */
+  taskId?: string;
   state: SessionRuntimeState;
   origin: "local_supervisor";
   sequence: number;
@@ -112,7 +117,13 @@ const HARNESS_CANONICAL: Record<string, string> = {
   claude: "claude-code",
   "claude-code": "claude-code",
   opencode: "opencode",
+  grok: "grok",
 };
+
+/** Canonical harness, or undefined when the name is not a known alias. */
+export function canonicalHarness(value: string): string | undefined {
+  return Object.hasOwn(HARNESS_CANONICAL, value) ? HARNESS_CANONICAL[value] : undefined;
+}
 
 /** True when the session harness is the agent harness or an existing alias. */
 export function harnessesMatch(agentHarness: string, sessionHarness: string): boolean {
@@ -120,6 +131,49 @@ export function harnessesMatch(agentHarness: string, sessionHarness: string): bo
   const agent = HARNESS_CANONICAL[agentHarness];
   const session = HARNESS_CANONICAL[sessionHarness];
   return agent !== undefined && agent === session;
+}
+
+/** Active profile mode "remote" cannot mirror a local device. Checked before any proxy. */
+export function assertLocalDeviceProfile(profile: { mode?: string } | undefined): void {
+  if (profile?.mode === "remote") {
+    throw new ValidationError("Device session mirror is local only and is rejected for a remote profile", {
+      field: "profile",
+    });
+  }
+}
+
+/**
+ * Human device observations own the sequence. A change of state is always
+ * written. A repeat of the same state is skipped inside the agent report
+ * interval, and a repeated exited is never rewritten; neither is an error.
+ * exited carries no lease and a later running or idle observation reopens the
+ * row, because a harness session can be resumed on the same device. running and
+ * idle lease for SESSION_LEASE_MS.
+ */
+export function prepareObservedRuntimeReport(
+  session: { id: string; workspaceId: string },
+  previous: AgentSessionRuntimeReport | undefined,
+  state: DeviceObservedState,
+  now: string,
+): { write: boolean; report: AgentSessionRuntimeReport } {
+  const final = isFinalRuntimeState(state);
+  if (previous !== undefined && previous.state === state) {
+    const elapsed = Date.parse(now) - Date.parse(previous.reportedAt);
+    const tooSoon = Number.isFinite(elapsed) && elapsed < SESSION_REPORT_MIN_INTERVAL_MS;
+    if (final || tooSoon) return { write: false, report: previous };
+  }
+  return {
+    write: true,
+    report: {
+      sessionId: session.id,
+      workspaceId: session.workspaceId,
+      state,
+      origin: "local_supervisor",
+      sequence: (previous?.sequence ?? 0) + 1,
+      reportedAt: now,
+      ...(final ? {} : { expiresAt: addMilliseconds(now, SESSION_LEASE_MS) }),
+    },
+  };
 }
 
 export interface RuntimeReportInput {

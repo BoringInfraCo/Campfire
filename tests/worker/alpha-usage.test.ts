@@ -99,4 +99,23 @@ describe("alpha usage limit message", () => {
     expect(alphaUsageCategory("unshare_agent_session")).toBeUndefined();
     expect(alphaUsageCategory("end_agent_session")).toBeUndefined();
   });
+
+  it("classifies the SES-001 A3 methods: instruct and grant counted writes, revoke and decide safety writes, history a content read", () => {
+    expect(alphaUsageCategory("instruct_agent_session")).toBe("write");
+    expect(alphaUsageCategory("grant_agent_session_control")).toBe("write");
+    expect(alphaUsageCategory("revoke_agent_session_control")).toBeUndefined();
+    expect(alphaUsageCategory("decide_agent_session_instruction")).toBeUndefined();
+    expect(alphaUsageCategory("list_agent_session_instructions")).toBe("read");
+  });
+
+  it("counts a published team's instruct against the write cap while revoke and decide stay uncapped", async () => {
+    const options = { ...setup(), limits: { write: 1, invitation: 1, read: 1 } };
+    expect(await checkAlphaUsage(options, ACTOR, "instruct_agent_session")).toBe("allowed");
+    expect(await checkAlphaUsage(options, ACTOR, "grant_agent_session_control")).toBe("limited");
+    expect(await checkAlphaUsage(options, ACTOR, "revoke_agent_session_control")).toBe("allowed");
+    expect(await checkAlphaUsage(options, ACTOR, "decide_agent_session_instruction")).toBe("allowed");
+    const stopped = { ...setup(), expensiveWritesEnabled: false };
+    expect(await checkAlphaUsage(stopped, ACTOR, "instruct_agent_session")).toBe("stopped");
+    expect(await checkAlphaUsage(stopped, ACTOR, "revoke_agent_session_control")).toBe("allowed");
+  });
 });

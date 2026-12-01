@@ -27,12 +27,16 @@ const VIEWER_WRITE_OPERATIONS: ReadonlySet<Operation> = new Set<Operation>([
   "task:create",
   "task:update",
   "artifact:attach",
+  "message:create",
   "participant:add",
   "action:propose",
   "action:review",
   "action:reserve",
   "action:report",
   "session:report",
+  // SES-001 A3: a viewer-role human may watch but never instruct or hand off control.
+  "session:instruct",
+  "session:control",
 ]);
 
 export interface AsyncAuthorizer {
@@ -126,6 +130,11 @@ async function evaluate(
       throw new WorkspaceNotFound(targetWorkspaceId);
     }
     return;
+  }
+
+  if ((operation === "session:instruct" || operation === "session:control") && actor.actorType !== "human") {
+    // A3 section 21.3: instructions and control hand-off are humans only. An agent never sends or grants them.
+    throw new Unauthorized("Only a human may send instructions or change control of an agent session");
   }
 
   if (operation === "session:share" && actor.actorType !== "human") {

@@ -12,7 +12,12 @@ import { harnessesMatch } from "../domain/session-runtime.js";
 import { createRuntimeFromPath } from "../runtime.js";
 import { createHttpCoreClient, createServiceCoreClient } from "../session-host/core-client.js";
 import { assertSessionHostEnabled } from "../session-host/flag.js";
+import { randomBytes } from "node:crypto";
 import {
+  changeSessionControl,
+  decideSessionInstruction,
+  instructSession,
+  listSessionInstructions,
   listSessions,
   prepareSession,
   setSessionShare,
@@ -23,7 +28,13 @@ import {
   type ReconcileResult,
 } from "../session-host/host.js";
 import { listRegistryEntries, readLaunchRecord } from "../session-host/registry.js";
-import type { AgentSessionListPage, CoreClient, SessionActorContext, SessionHostDeps, SupportedHarness } from "../session-host/types.js";
+import type {
+  AgentSessionControlReceipt,
+  AgentSessionControlView,
+  AgentSessionInstructReceipt,
+  AgentSessionInstructionRecord,
+  AgentSessionListPage,
+  CoreClient, SessionActorContext, SessionHostDeps, SupportedHarness } from "../session-host/types.js";
 import type { ParsedArgs } from "./args.js";
 import { formatSessionHostHelp } from "./session-host-catalog.js";
 
@@ -91,6 +102,66 @@ export function formatSessionShareReceipt(shared: boolean, sessionId: string): s
   return shared
     ? `Shared ${sessionId}. Teammates in the workspace can now watch its status and recorded work. No terminal text is shared.`
     : `Stopped sharing ${sessionId}. Teammates can no longer watch it.`;
+}
+
+const STDIN_MAX_BYTES = 16 * 1024;
+
+async function readStdinText(deps: SessionHostDeps): Promise<string> {
+  if (deps.readStdin !== undefined) return deps.readStdin();
+  if (process.stdin.isTTY === true) {
+    throw new ValidationError("--stdin needs piped input.", { field: "stdin" });
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buffer.length;
+    if (size > STDIN_MAX_BYTES) throw new ValidationError("The instruction is too long.", { field: "text" });
+    chunks.push(buffer);
+  }
+  // A trailing newline from `echo` is not part of the instruction.
+  return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+}
+
+function integerFlag(parsed: ParsedArgs, name: string): number | undefined {
+  const raw = flagString(parsed, name);
+  if (raw === undefined) return undefined;
+  if (!/^\d{1,9}$/.test(raw)) throw new ValidationError(`--${name} must be a non-negative integer.`, { field: name });
+  return Number(raw);
+}
+
+function controlLine(control: AgentSessionControlView): string {
+  return control.state === "delegated"
+    ? `Control: ${control.controller.name} (${control.controller.id}), version ${control.version}`
+    : `Control: owner (${control.controller.name}), version ${control.version}`;
+}
+
+export function formatInstructReceipt(receipt: AgentSessionInstructReceipt): string {
+  const { instruction } = receipt;
+  return [
+    `${receipt.replayed ? "Already sent" : "Sent"} instruction ${instruction.id} (#${instruction.seq}, ${instruction.status}) as ${instruction.sender.name}.`,
+    controlLine(receipt.control),
+    "The session's agent receives it the next time it reads Campfire. That is not instant, and Campfire does not know whether it will follow it.",
+  ].join("\n");
+}
+
+export function formatControlReceipt(receipt: AgentSessionControlReceipt): string {
+  const head = receipt.changed
+    ? `Control of ${receipt.sessionId} changed.`
+    : `Control of ${receipt.sessionId} is unchanged.`;
+  const tail = receipt.expiredInstructions > 0 ? [`${receipt.expiredInstructions} undelivered instruction(s) expired.`] : [];
+  return [head, controlLine(receipt.control), ...tail].join("\n");
+}
+
+export function formatInstructionList(sessionId: string, items: readonly AgentSessionInstructionRecord[]): string {
+  if (items.length === 0) return `No instructions for ${sessionId}.`;
+  const lines = [`Instructions for ${sessionId}`];
+  for (const item of items) {
+    lines.push(`#${item.seq}  ${item.status}${item.statusReason === undefined ? "" : ` (${item.statusReason})`}  from ${item.sender.name}  ${item.createdAt}  ${item.id}`);
+    if (item.text !== undefined) lines.push(...item.text.split("\n").map((line) => `    ${line}`));
+    else if (item.redacted === true) lines.push("    (text removed)");
+  }
+  return lines.join("\n");
 }
 
 function resolveCampfireExecutable(explicit: string | undefined): string {
@@ -298,6 +369,74 @@ export async function runSessionHostFromParsed(parsed: ParsedArgs, deps: Session
     else console.log(formatSessionShareReceipt(enabled, receipt.sessionId));
     return;
   }
+  if (subcommand === "instruct" || subcommand === "grant" || subcommand === "revoke" || subcommand === "decide" || subcommand === "instructions") {
+    const sessionId = parsed.positionals[1];
+    if (sessionId === undefined || sessionId.trim().length === 0) {
+      throw new ValidationError("Missing required <sessionId> argument.", { field: "sessionId" });
+    }
+    const mode = outputMode(parsed, ["human", "json"]);
+    const workspaceId = flagString(parsed, "workspace") ?? loadAnyProfile(env)?.workspaceId;
+    if (workspaceId === undefined) {
+      throw new ValidationError("Missing required --workspace <id>.", { field: "workspace" });
+    }
+    const run = <T>(fn: (deps: SessionHostDeps & { core: CoreClient; readerContext?: SessionActorContext }) => Promise<T>) =>
+      withProfileCore(env, shared, (core) => fn({ ...shared, core: core.client, readerContext: core.reader }), profileSelectionForHost(env));
+    if (subcommand === "instruct") {
+      const hasText = typeof parsed.flags.text === "string";
+      const useStdin = parsed.flags.stdin === true;
+      if (hasText === useStdin) {
+        throw new ValidationError("Provide the instruction with exactly one of --text or --stdin.", { field: "text" });
+      }
+      const text = useStdin ? await readStdinText(shared) : (parsed.flags.text as string);
+      const requestId = flagString(parsed, "request-id") ?? (shared.newRequestId?.() ?? `cli-${randomBytes(8).toString("hex")}`);
+      const expectedControlVersion = integerFlag(parsed, "expected-control-version");
+      const receipt = await run((deps) =>
+        instructSession({ workspaceId, sessionId, requestId, text, ...(expectedControlVersion === undefined ? {} : { expectedControlVersion }) }, deps),
+      );
+      // The request id is echoed so an unconfirmed send can be retried with the same id.
+      if (mode === "json") printJson({ ...receipt, requestId });
+      else console.log(`${formatInstructReceipt(receipt)}\nRequest id: ${requestId}`);
+      return;
+    }
+    if (subcommand === "grant") {
+      const to = requireFlag(parsed, "to");
+      const expectedVersion = integerFlag(parsed, "expected-version");
+      const receipt = await run((deps) =>
+        changeSessionControl({ workspaceId, sessionId, controllerHumanId: to, ...(expectedVersion === undefined ? {} : { expectedVersion }) }, deps),
+      );
+      if (mode === "json") printJson(receipt);
+      else console.log(formatControlReceipt(receipt));
+      return;
+    }
+    if (subcommand === "revoke") {
+      const receipt = await run((deps) => changeSessionControl({ workspaceId, sessionId }, deps));
+      if (mode === "json") printJson(receipt);
+      else console.log(formatControlReceipt(receipt));
+      return;
+    }
+    if (subcommand === "decide") {
+      const instructionId = parsed.positionals[2];
+      const decision = parsed.positionals[3];
+      if (instructionId === undefined || instructionId.trim().length === 0) {
+        throw new ValidationError("Missing required <instructionId> argument.", { field: "instructionId" });
+      }
+      if (decision !== "accept" && decision !== "decline") {
+        throw new ValidationError("Decide with accept or decline.", { field: "decision" });
+      }
+      const result = await run((deps) => decideSessionInstruction({ workspaceId, sessionId, instructionId, decision }, deps));
+      if (mode === "json") printJson(result);
+      else console.log(`Instruction ${result.instruction.id} is ${result.instruction.status}.\n${controlLine(result.control)}`);
+      return;
+    }
+    const afterSeq = integerFlag(parsed, "after-seq");
+    const limit = integerFlag(parsed, "limit");
+    const page = await run((deps) =>
+      listSessionInstructions({ workspaceId, sessionId, ...(afterSeq === undefined ? {} : { afterSeq }), ...(limit === undefined ? {} : { limit }) }, deps),
+    );
+    if (mode === "json") printJson(page);
+    else console.log(formatInstructionList(sessionId, page.items));
+    return;
+  }
   if (subcommand === "run") {
     const launchId = parsed.positionals[1];
     if (launchId === undefined || launchId.trim().length === 0) {
@@ -346,5 +485,5 @@ export async function runSessionHostFromParsed(parsed: ParsedArgs, deps: Session
     printJson(result);
     return;
   }
-  throw new ValidationError("Unknown session command. Use prepare, run, stop, reconcile, share, or unshare.", { field: "session" });
+  throw new ValidationError("Unknown session command. Use prepare, run, stop, reconcile, share, unshare, instruct, grant, revoke, decide, or instructions.", { field: "session" });
 }

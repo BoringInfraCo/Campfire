@@ -207,6 +207,26 @@ The implementation is an engineering candidate. No production deployment,
 two-Mac acceptance pass, or v1.26.2 release is claimed by the presence of this
 section.
 
+### Local-only workspaces beside a published backup
+
+When the database a local profile selects is the cut-over backup named by that
+profile's publication marker, a local-only workspace is created in a second
+SQLite file beside it (`<name>-local-workspaces.db`, mode `0600`). It is built
+under a temporary name and linked into place, and holds only the owner's
+organization, team and human record until work is added. No token, agent or
+record is copied from the backup.
+
+- **Who sees both.** The owning human's CLI commands, Viewer and intent bridge,
+  on a database selected by the profile. MCP, `campfire serve`, the HTTP API,
+  agent credentials, `--db` / `CAMPFIRE_DB` and the profile itself keep the
+  database they had.
+- **The backup.** Those surfaces load it as an in-memory snapshot, so reading it
+  cannot migrate, checkpoint or rewrite it, and they enroll no agent into it.
+  `campfire mcp` and `campfire serve` still open it as before.
+- **Not supported.** Publication and invitation of a workspace in the second
+  database are refused. The full-screen terminal shell reads through the HTTP
+  API and does not list it.
+
 ### Scoped teammate enrollment
 
 New-person enrollment is a capability distinct from actor authentication and
@@ -706,6 +726,43 @@ approval, an authorization grant, or proof that the work succeeded.
 send input to another person's local process. Stop is a local control-socket
 request from the owner of that launch. A stale PID is not a license to kill an
 arbitrary process.
+
+### Local device session mirror (2026-11-29, unreleased)
+
+This amends the SES-001 section above and the read-only Viewer boundary. A
+native client on the owner's machine may file the coding-agent sessions it
+observes there into one local workspace named `This Mac`, on the team the human
+already belongs to.
+
+- **Who writes.** Only the local human, through `ensure_device_workspace` and
+  `observe_device_session` on the loopback Viewer. Both stay off the HTTP,
+  hosted and MCP method catalogs. An agent still registers only its own session
+  with `register_agent_session`.
+- **Viewer exception.** These two methods are the only writes the Viewer
+  forwards. It refuses them on a non-loopback bind, from any request carrying
+  `Origin` or `Sec-Fetch-Site`, without a JSON content type, and unless the
+  process states that its backend is the local in-process service. A remote
+  profile is rejected before any write, and a publication freeze applies. Any
+  other process on the same machine can still reach a loopback listener.
+- **Identity.** A harness with no owned agent gets one, joined to `This Mac`
+  through the ordinary invite and join. Its credential is saved to the local
+  operator credential file and is never returned to the client.
+- **State.** The mirror reports `running`, `idle` or `exited`; `idle` is also a
+  runtime state. No task is attached. A state change is written at once and a
+  repeat of the same state at most every 5 seconds. `running` and `idle` carry
+  the 180 second lease, so a quit client leaves `unknown`. A later observation
+  reopens an `exited` row, but never a session a participant ended. The client
+  targets a 30 second heartbeat.
+- **What is stored and published.** The session keeps an external key, an
+  observed title and an optional folder basename. The key and folder name are
+  local, never published and never listed. A publication carries the title only
+  when it passes the free-text path and credential check. It is not transcript
+  content, and the client is responsible for sending a title that is not.
+- **Hosting.** The mirror is local only. D1 holds only the published title
+  (`migrations/0019`). Inviting people to `This Mac` is the existing invite
+  flow, with its existing limits: only Codex and OpenCode owner agents can
+  receive hosted credentials, so a `This Mac` joined by Claude Code or Grok
+  cannot yet be published.
 
 ### Harness-side Code Mode and local agent recommendation
 

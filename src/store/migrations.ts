@@ -23,10 +23,12 @@ import { V10_SQL } from "./action-proposal-schema.js";
 export { V10_SQL } from "./action-proposal-schema.js";
 
 import { ENROLLMENT_ISSUE_REQUEST_COLUMN_SQL, V13_SQL } from "./enrollment-issue-request-schema.js";
-import { SESSION_RUNTIME_TABLE_SQL, SESSION_TASK_COLUMN_SQL } from "./session-runtime-schema.js";
+import { ensureDeviceSessionMirror, SESSION_RUNTIME_TABLE_SQL, SESSION_TASK_COLUMN_SQL } from "./session-runtime-schema.js";
 import { V14_SQL } from "./workspace-create-request-schema.js";
 import { V15_SQL } from "./workspace-create-session-claim-schema.js";
 import { V16_SQL } from "./agent-session-share-schema.js";
+import { V17_SQL } from "./agent-session-instruction-schema.js";
+import { CONVERSATION_SCHEMA_SQL } from "./conversation-schema.js";
 
 export const CURRENT_SCHEMA_VERSION = 11;
 
@@ -247,6 +249,9 @@ export function applyMigrations(
   ensureWorkspaceCreateRequest(db);
   ensureWorkspaceCreateSessionClaim(db);
   ensureAgentSessionShares(db);
+  ensureAgentSessionInstructions(db);
+  ensureWorkspaceMessages(db);
+  ensureDeviceSessionMirror(db);
 }
 
 /**
@@ -291,6 +296,24 @@ function ensureWorkspaceCreateSessionClaim(db: Database.Database): void {
  */
 function ensureAgentSessionShares(db: Database.Database): void {
   db.exec(V16_SQL);
+}
+
+/**
+ * Additive local counterpart of migrations/0017_agent_session_instructions.sql. Idempotent and
+ * unversioned like 0013-0016: instructions and control are operational, never published, so the
+ * published schema version (and every publication digest bound to it) stays put.
+ */
+function ensureAgentSessionInstructions(db: Database.Database): void {
+  db.exec(V17_SQL);
+}
+
+/**
+ * Additive local counterpart of migrations/0018_workspace_messages.sql. Idempotent and
+ * unversioned like 0013-0017: conversation is not published work state, so the published
+ * schema version (and every publication digest bound to it) stays put.
+ */
+function ensureWorkspaceMessages(db: Database.Database): void {
+  db.exec(CONVERSATION_SCHEMA_SQL);
 }
 
 export function schemaVersion(db: Database.Database): number {

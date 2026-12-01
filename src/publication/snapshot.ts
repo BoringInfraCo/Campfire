@@ -10,6 +10,7 @@ import Database from "better-sqlite3";
 import { existsSync } from "node:fs";
 import { ValidationError } from "../domain/errors.js";
 import {
+  isPublishableObservedTitle,
   PUBLICATION_FORMAT,
   PUBLICATION_LIMITS,
   PUBLICATION_VERSION,
@@ -197,6 +198,12 @@ function optionalString(row: Row, field: string): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** Names each published column. folder_name and external_key are never read here. */
+function publishedObservedTitle(row: Row): { observedTitle?: string } {
+  const title = optionalString(row, "observed_title");
+  return title === undefined || !isPublishableObservedTitle(title) ? {} : { observedTitle: title };
+}
+
 function optionalNumber(row: Row, field: string): number | undefined {
   const value = row[field];
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -333,6 +340,7 @@ export function readWorkspaceSnapshot(input: ReadSnapshotInput): PublicationSnap
       startedAt: stringField(row, "started_at"),
       ...(optionalString(row, "ended_at") === undefined ? {} : { endedAt: optionalString(row, "ended_at")! }),
       ...(optionalString(row, "task_id") === undefined ? {} : { taskId: optionalString(row, "task_id")! }),
+      ...publishedObservedTitle(row),
     }));
     const goals: PublicationGoal[] = goalsRaw.map((row) => ({
       id: stringField(row, "id"),

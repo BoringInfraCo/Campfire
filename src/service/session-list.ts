@@ -61,7 +61,11 @@ export function projectAgentSessionPage(facts: SessionListFacts): AgentSessionLi
       id: session.id,
       workspaceId: session.workspaceId,
       ...(session.taskId === undefined ? {} : { taskId: session.taskId }),
-      ...(task === undefined ? {} : { taskTitle: boundTitle(task.title), taskStatus: task.status }),
+      ...(task !== undefined
+        ? { taskTitle: boundTitle(task.title), taskStatus: task.status }
+        : session.observedTitle !== undefined && session.observedTitle.length > 0
+          ? { taskTitle: boundTitle(session.observedTitle) }
+          : {}),
       agentId: session.agentId,
       agentDisplayName: agent?.name ?? session.agentId,
       harness: session.harness,

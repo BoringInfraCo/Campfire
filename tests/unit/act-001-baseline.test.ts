@@ -75,11 +75,19 @@ const SES_HTTP_ADDITIONS = [
   "share_agent_session",
   "unshare_agent_session",
   "get_agent_session_watch",
+  // SES-001 A3 (Cycle 3): attributed instructions and control hand-off. HTTP only; no MCP tool.
+  "instruct_agent_session",
+  "decide_agent_session_instruction",
+  "grant_agent_session_control",
+  "revoke_agent_session_control",
+  "list_agent_session_instructions",
 ] as const;
 
 const MEM_HTTP_ADDITIONS = ["get_memory_health"] as const;
 // FAC-001 slice 1 (A2.11): the one additive read method.
 const FAC_HTTP_ADDITIONS = ["get_workspace_attention"] as const;
+// Workspace conversation (v1.36): bounded messages. HTTP only; no MCP tool.
+const CONVERSATION_HTTP_ADDITIONS = ["add_message", "list_messages"] as const;
 
 const EXPECTED_MCP_ADDITIONS = [
   "propose_action",
@@ -106,12 +114,19 @@ describe("ACT-001 D1 baseline preservation", () => {
         EXPECTED_HTTP_ADDITIONS.length +
         SES_HTTP_ADDITIONS.length +
         MEM_HTTP_ADDITIONS.length +
-        FAC_HTTP_ADDITIONS.length,
+        FAC_HTTP_ADDITIONS.length +
+        CONVERSATION_HTTP_ADDITIONS.length,
     );
     expect(new Set(CAMPFIRE_HTTP_METHODS).size).toBe(CAMPFIRE_HTTP_METHODS.length);
     const added = CAMPFIRE_HTTP_METHODS.filter((method) => !frozen.methods.includes(method));
     expect([...added].sort()).toEqual(
-      [...EXPECTED_HTTP_ADDITIONS, ...SES_HTTP_ADDITIONS, ...MEM_HTTP_ADDITIONS, ...FAC_HTTP_ADDITIONS].sort(),
+      [
+        ...EXPECTED_HTTP_ADDITIONS,
+        ...SES_HTTP_ADDITIONS,
+        ...MEM_HTTP_ADDITIONS,
+        ...FAC_HTTP_ADDITIONS,
+        ...CONVERSATION_HTTP_ADDITIONS,
+      ].sort(),
     );
   });
 
@@ -169,7 +184,15 @@ describe("ACT-001 D1 baseline preservation", () => {
     expect(frozen.count).toBe(12);
     expect(ANSWER_KEY.baseline.viewerReads).toBe(12);
     expect([...VIEWER_READ_METHODS].sort()).toEqual(
-      [...frozen.methods, "list_agent_sessions", "get_agent_session_watch", "get_workspace_attention", "get_action_proposal"].sort(),
+      [
+        ...frozen.methods,
+        "list_agent_sessions",
+        "get_agent_session_watch",
+        "get_workspace_attention",
+        "get_action_proposal",
+        // Workspace conversation: the Viewer reads messages; it still refuses every write.
+        "list_messages",
+      ].sort(),
     );
     for (const method of EXPECTED_HTTP_ADDITIONS) {
       if (method === "get_action_proposal") continue;
@@ -238,7 +261,7 @@ describe("ACT-001 D1 baseline preservation", () => {
     // The Step 0 answer key stays pinned to the released v1.25.0 baseline;
     // release preparation moves the package to the separately decided target.
     expect(ANSWER_KEY.baseline.package).toBe("1.25.0");
-    expect(pkg.version).toBe("1.35.0");
+    expect(pkg.version).toBe("1.36.0");
     const orientation = baselineJson<{ topKeys: string[] }>("orientation-projection.json");
     expect(orientation.topKeys).toHaveLength(26);
     expect(ANSWER_KEY.baseline.orientationTopKeys).toBe(26);

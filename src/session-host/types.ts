@@ -122,6 +122,84 @@ export interface AgentSessionShareReceipt {
   sharedAt?: string;
 }
 
+/** SES-001 A3 human-only calls. Shapes mirror the Core responses; the CLI never prints instruction text in an error. */
+export interface AgentSessionInstructInput {
+  workspaceId: string;
+  sessionId: string;
+  requestId: string;
+  text: string;
+  expectedControlVersion?: number;
+}
+
+export interface AgentSessionControlView {
+  state: "owner" | "delegated";
+  controller: { id: string; name: string };
+  version: number;
+  since?: string;
+}
+
+export interface AgentSessionInstructReceipt {
+  instruction: {
+    id: string;
+    seq: number;
+    status: string;
+    createdAt: string;
+    expiresAt: string;
+    sender: { id: string; name: string };
+    controlVersion: number;
+  };
+  replayed: boolean;
+  control: AgentSessionControlView;
+}
+
+export interface AgentSessionInstructionRecord {
+  id: string;
+  seq: number;
+  status: string;
+  statusReason?: string;
+  sender: { id: string; name: string };
+  controlVersion: number;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt?: string;
+  deliveredAt?: string;
+  text?: string;
+  redacted?: boolean;
+}
+
+export interface AgentSessionDecideInput {
+  workspaceId: string;
+  sessionId: string;
+  instructionId: string;
+  decision: "accept" | "decline";
+}
+
+export interface AgentSessionGrantInput {
+  workspaceId: string;
+  sessionId: string;
+  controllerHumanId: string;
+  expectedVersion?: number;
+}
+
+export interface AgentSessionControlReceipt {
+  sessionId: string;
+  control: AgentSessionControlView;
+  changed: boolean;
+  expiredInstructions: number;
+}
+
+export interface AgentSessionInstructionsInput {
+  workspaceId: string;
+  sessionId: string;
+  afterSeq?: number;
+  limit?: number;
+}
+
+export interface AgentSessionInstructionsPage {
+  items: AgentSessionInstructionRecord[];
+  nextAfterSeq: number | null;
+}
+
 export interface AgentSessionListPage {
   sessions: ListedAgentSession[];
   nextCursor?: string;
@@ -217,6 +295,10 @@ export interface SessionHostDeps {
   resolveAgentCredential?: (env: NodeJS.ProcessEnv, harness: string) => string;
   agentContext?: SessionActorContext;
   readerContext?: SessionActorContext;
+  /** Reads the instruction text for `session instruct --stdin`. Tests inject it. */
+  readStdin?: () => Promise<string>;
+  /** Request id source for `session instruct` when --request-id is absent. Tests inject it. */
+  newRequestId?: () => string;
 }
 
 /**
@@ -231,4 +313,10 @@ export interface CoreClient {
   /** Owner-human only (SES-001 A2). Optional so older Core clients keep working. */
   shareAgentSession?(readerCtx: SessionActorContext, input: AgentSessionShareInput): Promise<AgentSessionShareReceipt>;
   unshareAgentSession?(readerCtx: SessionActorContext, input: AgentSessionShareInput): Promise<AgentSessionShareReceipt>;
+  /** Human only (SES-001 A3). Optional so older Core clients keep working. */
+  instructAgentSession?(readerCtx: SessionActorContext, input: AgentSessionInstructInput): Promise<AgentSessionInstructReceipt>;
+  decideAgentSessionInstruction?(readerCtx: SessionActorContext, input: AgentSessionDecideInput): Promise<{ instruction: AgentSessionInstructionRecord; control: AgentSessionControlView }>;
+  grantAgentSessionControl?(readerCtx: SessionActorContext, input: AgentSessionGrantInput): Promise<AgentSessionControlReceipt>;
+  revokeAgentSessionControl?(readerCtx: SessionActorContext, input: AgentSessionShareInput): Promise<AgentSessionControlReceipt>;
+  listAgentSessionInstructions?(readerCtx: SessionActorContext, input: AgentSessionInstructionsInput): Promise<AgentSessionInstructionsPage>;
 }

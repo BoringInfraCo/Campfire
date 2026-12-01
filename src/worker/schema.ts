@@ -15,6 +15,7 @@ import { V9_SQL } from "../store/telemetry-integrity-schema.js";
 import { V10_SQL } from "../store/action-proposal-schema.js";
 import { V11_SQL } from "../store/publication-schema.js";
 import { V12_SQL } from "../store/alpha-usage-schema.js";
+import { CONVERSATION_SCHEMA_SQL } from "../store/conversation-schema.js";
 export { V5_SQL } from "../store/enrollment-schema.js";
 export { V6_SQL } from "../store/contribution-position-schema.js";
 export { V7_SQL } from "../store/correction-schema.js";
@@ -27,6 +28,8 @@ export { V13_SQL, ENROLLMENT_ISSUE_REQUEST_COLUMN_SQL } from "../store/enrollmen
 export { V14_SQL } from "../store/workspace-create-request-schema.js";
 export { V15_SQL } from "../store/workspace-create-session-claim-schema.js";
 export { V16_SQL } from "../store/agent-session-share-schema.js";
+export { V17_SQL } from "../store/agent-session-instruction-schema.js";
+export { CONVERSATION_SCHEMA_SQL } from "../store/conversation-schema.js";
 
 /** v2 delta: actor tokens + workspace invites (mirrors migrations.ts v2). */
 export const V2_SQL = `
@@ -112,4 +115,4 @@ WHERE config_fingerprint IS NULL AND status IN ('pending', 'delivering')`;
  * in order, including `0005` on databases created before that column existed
  * and `0007` for the history index.
  */
-export const CAMPFIRE_D1_SCHEMA_SQL: string = `${SCHEMA_SQL}\n${V2_SQL}\n${V3_SQL}\n${V4_SQL};\n${V5_SQL}\n${V6_BACKFILL_SQL};\n${V6_INDEX_SQL};\n${V7_SQL};\n${V8_SQL};\n${V9_SQL};\n${V10_SQL};\n${V11_SQL};\n${V12_SQL};\n`;
+export const CAMPFIRE_D1_SCHEMA_SQL: string = `${SCHEMA_SQL}\n${V2_SQL}\n${V3_SQL}\n${V4_SQL};\n${V5_SQL}\n${V6_BACKFILL_SQL};\n${V6_INDEX_SQL};\n${V7_SQL};\n${V8_SQL};\n${V9_SQL};\n${V10_SQL};\n${V11_SQL};\n${V12_SQL};\n${CONVERSATION_SCHEMA_SQL};\n`;

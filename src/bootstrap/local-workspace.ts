@@ -8,10 +8,12 @@
  */
 import { spawn } from "node:child_process";
 import { DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT, startCampfireHttpServer } from "../http/server.js";
-import { DEFAULT_VIEWER_HOST, DEFAULT_VIEWER_PORT, startCampfireViewer } from "../viewer/server.js";
+import { DEFAULT_VIEWER_HOST, DEFAULT_VIEWER_PORT, isViewerDeviceMethod, startCampfireViewer } from "../viewer/server.js";
+import { assertLocalWritesAllowed } from "../publication/state.js";
 import type { CampfireRuntime } from "../runtime.js";
 import type { ActorContext } from "../service/authorization.js";
 import { dispatchCampfireMethod } from "../http/dispatch.js";
+import type { OperatorDatabase } from "./operator-database.js";
 
 export interface RunningLocalWorkspace {
   apiUrl: string;
@@ -26,6 +28,11 @@ export async function startLocalWorkspace(options: {
   httpPort?: number;
   viewerHost?: string;
   viewerPort?: number;
+  /**
+   * The owning human's databases, used by the Viewer only. The HTTP API stays on
+   * `runtime`, so agents do not move to another database.
+   */
+  operator?: OperatorDatabase;
 }): Promise<RunningLocalWorkspace> {
   const http = await startCampfireHttpServer({
     runtime: options.runtime,
@@ -34,8 +41,13 @@ export async function startLocalWorkspace(options: {
   });
   try {
     const viewer = await startCampfireViewer({
-      call: (method, params) =>
-        Promise.resolve(dispatchCampfireMethod(options.runtime.service, options.human, method, params ?? {})),
+      call: async (method, params) => {
+        if (options.operator !== undefined) return options.operator.dispatch(options.human, method, params ?? {});
+        // The device mirror writes the local database, so a publication freeze applies.
+        if (isViewerDeviceMethod(method)) assertLocalWritesAllowed(options.runtime.config.databasePath);
+        return dispatchCampfireMethod(options.runtime.service, options.human, method, params ?? {});
+      },
+      deviceProfileMode: "local",
       host: options.viewerHost ?? DEFAULT_VIEWER_HOST,
       port: options.viewerPort ?? DEFAULT_VIEWER_PORT,
     });

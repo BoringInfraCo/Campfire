@@ -108,7 +108,7 @@ describe("UIX-001 viewer shell", () => {
   });
 
   it("keeps the Viewer read allowlist at the NAV-003 methods plus the FAC-001 reads", () => {
-    expect(VIEWER_READ_METHODS).toHaveLength(16);
+    expect(VIEWER_READ_METHODS).toHaveLength(17);
     expect([...VIEWER_READ_METHODS]).toEqual([
       "whoami",
       "list_workspaces",
@@ -126,6 +126,8 @@ describe("UIX-001 viewer shell", () => {
       "get_agent_session_watch",
       "get_workspace_attention",
       "get_action_proposal",
+      // Workspace conversation: the Viewer reads messages; it still refuses every write.
+      "list_messages",
     ]);
   });
 });

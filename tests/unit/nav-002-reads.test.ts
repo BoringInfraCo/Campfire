@@ -100,9 +100,11 @@ describe("NAV-002 bounded reads", () => {
   it("keeps HTTP and CLI catalogs unchanged while the Viewer allowlist adds the seven NAV-003 reads", () => {
     expect(ASYNC_HTTP_METHODS).toEqual([...CAMPFIRE_HTTP_METHODS]);
     // FAC-001 (A2.11) adds exactly one HTTP method, `get_workspace_attention`.
-    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(63);
+    // SES-001 A3 adds five session methods (instruct, decide, grant, revoke, list instructions): 63 + 5.
+    // Workspace conversation adds the send and the read: 68 + 2.
+    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(70);
     expect(CAMPFIRE_HTTP_METHODS).toEqual(
-      expect.arrayContaining(["list_workspace_participants", "get_record_history"]),
+      expect.arrayContaining(["list_workspace_participants", "get_record_history", "add_message", "list_messages"]),
     );
     expect([...VIEWER_READ_METHODS]).toEqual([
       "whoami",
@@ -121,6 +123,7 @@ describe("NAV-002 bounded reads", () => {
       "get_agent_session_watch",
       "get_workspace_attention",
       "get_action_proposal",
+      "list_messages",
     ]);
     // The desktop intent channel adds exactly one CLI name (Phase C):
     // `intent`, the loopback bridge whose allowlist is numbered below.

@@ -624,6 +624,8 @@ describe("ARH-001 artifact-reference surfaces", () => {
         "get_agent_session_watch",
         "get_workspace_attention",
         "get_action_proposal",
+        // Workspace conversation: the Viewer reads messages; it still refuses every write.
+        "list_messages",
       ]);
       expect(PUBLIC_APP_JS).toBe(APP_JS);
       expect(PUBLIC_APP_CSS).toBe(APP_CSS);

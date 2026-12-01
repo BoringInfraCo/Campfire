@@ -23,7 +23,13 @@
  *   WRITE authority), Host-header checked, 256 KiB body cap, per-request
  *   8s deadline, and the same `{ok:true,result}` / `{ok:false,error,message}`
  *   envelope as the Viewer and `campfireHttpCall` (src/http/client.ts), so a
- *   desktop client speaks one error contract for both channels.
+ *   desktop client speaks one error contract for both channels. Domain
+ *   details ride along when the CampfireError carries them
+ *   (`{ok:false,error,message,details}`; the field is omitted entirely when
+ *   there are none), like the HTTP server's fail() — a reused add_message
+ *   requestId reads as `details.field === "requestId"`, and an
+ *   InvitationAlreadyIssued answer carries the existing invitationId so the
+ *   desktop can complete revoke-and-reissue without another channel.
  *
  * // OPEN: end-to-end conflict precondition (SQLite + D1 proof pending MAC evidence)
  * - `expected` handling today: the bridge validates the shape of
@@ -79,6 +85,11 @@ export interface IntentBridgeOptions {
   port?: number;
   /** The operator identity the process closure resolved, for access receipts only. */
   actor: ActorRef;
+  /**
+   * The operator's display name when the profile resolved it; echoed by
+   * /health so clients can verify same-profile writes.
+   */
+  humanName?: string;
   /** Access receipt hook. Default: structured JSON on stderr, like the HTTP server. */
   log?: (entry: IntentBridgeLogEntry) => void;
 }
@@ -144,8 +155,23 @@ function statusFor(code: CampfireErrorCode, unauthenticated: boolean): number {
   }
 }
 
-function fail(res: ServerResponse, status: number, code: string, message: string): void {
-  writeJson(res, status, { ok: false, error: code, message });
+/**
+ * Mirrors src/http/server.ts `fail()`: details are attached only when the
+ * error carries them, so the bridge never emits `details: null` — an absent
+ * details object stays an absent field in the JSON body.
+ */
+function fail(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): void {
+  writeJson(
+    res,
+    status,
+    details === undefined ? { ok: false, error: code, message } : { ok: false, error: code, message, details },
+  );
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -273,7 +299,18 @@ export async function startCampfireIntentBridge(options: IntentBridgeOptions): P
         fail(res, 405, "ValidationError", "Method not allowed");
         return;
       }
-      writeJson(res, 200, { version: installedCampfireVersion(), channel: "intent" });
+      // /health names the human the bridge is bound to. `name` rides along
+      // only when the profile resolved it (local); an unknown name is an
+      // absent key, never null, so clients can verify same-profile writes
+      // before sending one.
+      writeJson(res, 200, {
+        version: installedCampfireVersion(),
+        channel: "intent",
+        human: {
+          id: options.actor.actorId,
+          ...(options.humanName ? { name: options.humanName } : {}),
+        },
+      });
       return;
     }
     if (path !== "/api/call") {
@@ -287,11 +324,11 @@ export async function startCampfireIntentBridge(options: IntentBridgeOptions): P
 
     // Whole-request deadline: body read, queue wait, and upstream call.
     let settled = false;
-    const settle = (status: number, code: string, message: string): void => {
+    const settle = (status: number, code: string, message: string, details?: Record<string, unknown>): void => {
       if (settled || res.writableEnded) return;
       settled = true;
       log({ allow: false, error: code, actorId: actor.actorId, actorType: actor.actorType });
-      fail(res, status, code, message);
+      fail(res, status, code, message, details);
     };
     const deadline = setTimeout(() => {
       settle(
@@ -308,7 +345,7 @@ export async function startCampfireIntentBridge(options: IntentBridgeOptions): P
         raw = await readBody(req);
       } catch (error) {
         if (error instanceof CampfireError) {
-          settle(400, error.code, error.message);
+          settle(400, error.code, error.message, error.details);
           return;
         }
         throw error;
@@ -368,7 +405,10 @@ export async function startCampfireIntentBridge(options: IntentBridgeOptions): P
       if (error instanceof CampfireError) {
         settled = true;
         log({ allow: false, method: "unknown", error: error.code, actorId: actor.actorId, actorType: actor.actorType });
-        fail(res, statusFor(error.code, false), error.code, error.message);
+        // Domain details ride along when the error carries them (message
+        // conflict field, invitation recovery ids, instruction reason codes);
+        // the field is omitted when the error has none.
+        fail(res, statusFor(error.code, false), error.code, error.message, error.details);
         return;
       }
       throw error;

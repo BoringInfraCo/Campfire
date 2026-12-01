@@ -29,6 +29,11 @@ export const HTTP_METHODS = {
   list: "list_agent_sessions",
   share: "share_agent_session",
   unshare: "unshare_agent_session",
+  instruct: "instruct_agent_session",
+  decide: "decide_agent_session_instruction",
+  grant: "grant_agent_session_control",
+  revoke: "revoke_agent_session_control",
+  instructions: "list_agent_session_instructions",
 } as const;
 
 type ServiceMethod = (...args: unknown[]) => unknown;
@@ -123,6 +128,25 @@ export function createServiceCoreClient(service: object, binding: ServiceCoreBin
       return (await callMethod(unshare, [ctx, input], secrets)) as AgentSessionShareReceipt;
     };
   }
+  // SES-001 A3: the same human-only binding for instructions and control hand-off.
+  const humanCall = (name: string) => {
+    const fn = method(service, name);
+    if (fn === undefined) return undefined;
+    return async (readerCtx: SessionActorContext, input: unknown) => {
+      const ctx = readerCtx.actor.actorId.length > 0 ? readerCtx : binding.reader;
+      return await callMethod(fn, [ctx, input], secrets);
+    };
+  };
+  const instruct = humanCall("instructAgentSession");
+  if (instruct !== undefined) client.instructAgentSession = (c, i) => instruct(c, i) as Promise<never>;
+  const decide = humanCall("decideAgentSessionInstruction");
+  if (decide !== undefined) client.decideAgentSessionInstruction = (c, i) => decide(c, i) as Promise<never>;
+  const grant = humanCall("grantAgentSessionControl");
+  if (grant !== undefined) client.grantAgentSessionControl = (c, i) => grant(c, i) as Promise<never>;
+  const revoke = humanCall("revokeAgentSessionControl");
+  if (revoke !== undefined) client.revokeAgentSessionControl = (c, i) => revoke(c, i) as Promise<never>;
+  const instructions = humanCall("listAgentSessionInstructions");
+  if (instructions !== undefined) client.listAgentSessionInstructions = (c, i) => instructions(c, i) as Promise<never>;
   return client;
 }
 
@@ -166,6 +190,21 @@ export function createHttpCoreClient(options: HttpCoreOptions): CoreClient {
     },
     unshareAgentSession(_readerCtx, input) {
       return invoke(options.humanToken, HTTP_METHODS.unshare, { workspaceId: input.workspaceId, sessionId: input.sessionId });
+    },
+    instructAgentSession(_readerCtx, input) {
+      return invoke(options.humanToken, HTTP_METHODS.instruct, { ...input });
+    },
+    decideAgentSessionInstruction(_readerCtx, input) {
+      return invoke(options.humanToken, HTTP_METHODS.decide, { ...input });
+    },
+    grantAgentSessionControl(_readerCtx, input) {
+      return invoke(options.humanToken, HTTP_METHODS.grant, { ...input });
+    },
+    revokeAgentSessionControl(_readerCtx, input) {
+      return invoke(options.humanToken, HTTP_METHODS.revoke, { workspaceId: input.workspaceId, sessionId: input.sessionId });
+    },
+    listAgentSessionInstructions(_readerCtx, input) {
+      return invoke(options.humanToken, HTTP_METHODS.instructions, { ...input });
     },
   };
 }

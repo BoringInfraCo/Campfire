@@ -114,6 +114,7 @@ import {
   hostMoveExplanation,
   hostedStorageLine,
   resolveWorkspacePlacement,
+  visibleTeamId,
   resumeHostedWorkspace,
 } from "./hosted-workspace.js";
 import { announceStableUpdate, runUpdateCommand } from "./update-command.js";
@@ -182,8 +183,8 @@ import {
 } from "../telemetry/report.js";
 import { maybeReportPackageManagerInstall } from "../telemetry/install-method.js";
 import { loadTelemetryState, resolveTelemetryPreference, setTelemetryEnabled } from "../telemetry/state.js";
-import { dispatchCampfireMethod } from "../http/dispatch.js";
-import { assertLocalWritesAllowed, formatPublicationReceipt, isPublicationBlockedMethod, readPublicationState, savePublicationState } from "../publication/state.js";
+import { assertLocalWritesAllowed, formatPublicationReceipt, readPublicationState, savePublicationState } from "../publication/state.js";
+import { isWorkspaceBesideBackup, localOnlyWorkspaceRefusal, openOperatorDatabase, type OperatorDatabase } from "../bootstrap/operator-database.js";
 import { publicationReceiptView, publishWorkspace } from "../publication/publish.js";
 import { recoverPublication } from "../publication/client.js";
 import { randomRecoverySecret } from "../publication/digest.js";
@@ -378,25 +379,22 @@ async function withBackend<T>(
   );
   const config = loadConfig();
   ensureParentDir(config.databasePath);
-  const runtime = createRuntime(config);
+  const local = openOperatorDatabase(config);
   try {
     let bound = identity;
     if (token !== undefined) {
-      const actor = resolveLocalCredential(runtime.service, token);
+      const actor = resolveLocalCredential(local.runtime.service, token);
       bound = { ctx: { actor, agentSessionId: identity.ctx.agentSessionId }, harness: identity.harness };
     }
     const backend: CliBackend = {
       identity: bound,
-      store: runtime.store,
-      service: runtime.service,
-      call: measuredCall((method, params) => {
-        if (isPublicationBlockedMethod(method)) assertLocalWritesAllowed(config.databasePath);
-        return Promise.resolve(dispatchCampfireMethod(runtime.service, bound.ctx, method, params ?? {}));
-      }),
+      store: local.runtime.store,
+      service: local.runtime.service,
+      call: measuredCall((method, params) => Promise.resolve(local.dispatch(bound.ctx, method, params ?? {}))),
     };
     return await fn(backend);
   } finally {
-    runtime.close();
+    local.close();
   }
 }
 
@@ -2297,11 +2295,34 @@ async function cmdCreateWorkspace(parsed: ParsedArgs, argv: string[]): Promise<v
     printJson(workspace);
     return;
   }
-  const teamId = requireFlag(parsed.flags, "team");
   const name = requireFlag(parsed.flags, "name");
+  const explicitTeamId = optionalFlag(parsed.flags, "team");
+  if (placement === "local" && !process.env.CAMPFIRE_DB?.trim() && loadRemoteProfile() !== undefined) {
+    throw new ValidationError(
+      "Campfire here is signed in to a hosted account, so there is no local workspace list to add to. No workspace was created.",
+      { field: "mode", nextAction: "use_local_profile" },
+    );
+  }
   await withBackend(argv, async (backend) => {
+    const teamId = explicitTeamId ?? await actingTeamId(backend);
     printJson(await backend.call("create_workspace", { teamId, name, description }));
   }, placement === "local" ? { forceLocal: true } : undefined);
+}
+
+/** The acting identity's own team. A caller does not have to name it. */
+async function actingTeamId(backend: CliBackend): Promise<string> {
+  if (backend.store === undefined) {
+    return visibleTeamId((method, params) => backend.call(method, params), loadRemoteProfile()?.workspaceId);
+  }
+  const { actorId, actorType } = backend.identity.ctx.actor;
+  const record = actorType === "human" ? backend.store.getHuman(actorId) : backend.store.getAgent(actorId);
+  if (record === undefined) {
+    throw new ValidationError(
+      "Campfire is not set up for this person here, so it could not tell which team the workspace belongs to. No workspace was created.",
+      { field: "team", nextAction: "run_campfire_onboard" },
+    );
+  }
+  return record.teamId;
 }
 
 async function cmdUpdateWorkspace(parsed: ParsedArgs, argv: string[]): Promise<void> {
@@ -2481,6 +2502,7 @@ async function cmdInviteTeammate(parsed:ParsedArgs,argv:string[]):Promise<void> 
   if (requestFlag===true || (typeof requestFlag==="string" && !/^[a-zA-Z0-9_.-]{1,200}$/.test(requestFlag))) throw new ValidationError("--request-id must be 1-200 characters of letters, digits, '.', '_' or '-'.",{field:"request-id"});
   const requestId=typeof requestFlag==="string"?requestFlag:`inv_${randomUUID()}`;
   if (remote === undefined && tokenFromEnv === undefined && campfireUrl === undefined) {
+    if (isWorkspaceBesideBackup(workspaceId)) throw localOnlyWorkspaceRefusal();
     let hosted: Awaited<ReturnType<typeof hostLocalWorkspaceForInvite>>;
     try {
       hosted = await hostLocalWorkspaceForInvite({
@@ -2590,6 +2612,9 @@ async function cmdInvitations(parsed:ParsedArgs,argv:string[]):Promise<void> {
   });
 }
 async function cmdPublish(parsed: ParsedArgs, argv: string[]): Promise<void> {
+  // A publication already cut over would otherwise answer for a different workspace.
+  const requestedWorkspaceId = optionalFlag(parsed.flags, "workspace");
+  if (requestedWorkspaceId !== undefined && isWorkspaceBesideBackup(requestedWorkspaceId)) throw localOnlyWorkspaceRefusal();
   const profile = loadAnyProfile();
   if (profile === undefined) {
     throw new ValidationError("No Campfire profile yet. Create a local workspace with campfire before publishing.", {
@@ -2961,6 +2986,7 @@ async function cmdIntent(parsed: ParsedArgs, argv: string[]): Promise<void> {
       host,
       port,
       actor: operator.actor,
+      humanName: operator.humanName,
     });
     const receipt = {
       mode: operator.mode,
@@ -3026,6 +3052,8 @@ async function cmdView(parsed: ParsedArgs, argv: string[]): Promise<void> {
       allowRemote,
       theme,
       workspaceHint: loadRemoteProfile() === undefined ? "local" : "joined",
+      // Only the in-process local backend has a store. An HTTP backend does not.
+      deviceProfileMode: backend.store === undefined ? "remote" : "local",
     });
     console.error(`[campfire] viewer listening on ${running.url}`);
     let stopped = false;
@@ -3328,7 +3356,8 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
   }
   const config = loadConfig();
   ensureParentDir(config.databasePath);
-  const runtime = createRuntime(config);
+  const local = openOperatorDatabase(config);
+  const runtime = local.runtime;
   let running: Awaited<ReturnType<typeof openLocalListener>> | undefined;
   try {
     const actor = resolveLocalCredential(runtime.service, humanToken);
@@ -3358,7 +3387,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
         store: runtime.store,
         service: runtime.service,
         human: { id: human.id, teamId: human.teamId },
-        harnesses,
+        harnesses: connectableHarnesses(local, human, harnesses),
         knownTokens: known,
         url,
         mcpCommand,
@@ -3374,7 +3403,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
         );
       }
     }
-    const workspaces = runtime.service.listWorkspaces({ actor });
+    const workspaces = local.dispatch({ actor }, "list_workspaces") as WorkspaceSummary[];
     const httpHost = optionalFlag(parsed.flags, "host") ?? DEFAULT_HTTP_HOST;
     const httpPortRaw = optionalFlag(parsed.flags, "port");
     const portPinned = httpPortRaw !== undefined;
@@ -3396,11 +3425,12 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
       viewerPort,
       portPinned,
       viewerPortPinned,
+      operator: local,
     });
     if (!running.owned) {
       const attached = running;
       running = undefined;
-      runtime.close();
+      local.close();
       if (commandOutput(parsed) === "json") {
         printJson({
           alreadyListening: true,
@@ -3456,7 +3486,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
       stopped = true;
       setOwnedCampfireService(undefined);
       await session.close();
-      runtime.close();
+      local.close();
     };
     setOwnedCampfireService({
       profileMode: "local",
@@ -3475,9 +3505,23 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
     });
   } catch (error) {
     await running?.close();
-    runtime.close();
+    local.close();
     throw error;
   }
+}
+
+/**
+ * Connecting a harness with no agent yet enrolls one. A published backup takes no
+ * new agent, so only harnesses that already have one are connected.
+ */
+function connectableHarnesses(
+  local: OperatorDatabase,
+  human: { id: string; teamId: string },
+  harnesses: SupportedHarness[],
+): SupportedHarness[] {
+  if (!local.publishedBackup) return harnesses;
+  const owned = local.runtime.store.listAgents(human.teamId).filter((agent) => agent.humanId === human.id);
+  return harnesses.filter((harness) => owned.some((agent) => agent.harness === harness));
 }
 
 function printStatus(asJson: boolean): void {
@@ -3551,7 +3595,8 @@ async function runLocalHumanShell(parsed: ParsedArgs): Promise<void> {
   }
   const config = loadConfig();
   ensureParentDir(config.databasePath);
-  const runtime = createRuntime(config);
+  const local = openOperatorDatabase(config);
+  const runtime = local.runtime;
   let running: Awaited<ReturnType<typeof openLocalListener>> | undefined;
   let stopping: Promise<void> | undefined;
   let outcome = "quit" as OpentuiOutcome;
@@ -3560,7 +3605,7 @@ async function runLocalHumanShell(parsed: ParsedArgs): Promise<void> {
     stopping = (async () => {
       setOwnedCampfireService(undefined);
       await running?.close();
-      runtime.close();
+      local.close();
     })();
     return stopping;
   };
@@ -3585,7 +3630,7 @@ async function runLocalHumanShell(parsed: ParsedArgs): Promise<void> {
         store: runtime.store,
         service: runtime.service,
         human: { id: human.id, teamId: human.teamId },
-        harnesses,
+        harnesses: connectableHarnesses(local, human, harnesses),
         knownTokens: known,
         url,
         mcpCommand,
@@ -3620,6 +3665,7 @@ async function runLocalHumanShell(parsed: ParsedArgs): Promise<void> {
       viewerPort,
       portPinned,
       viewerPortPinned,
+      operator: local,
     });
     const session = running;
     const explicit = explicitWorkspaceArgument(parsed);

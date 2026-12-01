@@ -98,6 +98,11 @@ export interface PublicationSession {
   endedAt?: string;
   /** Historical task attachment. Operational runtime state is not published. */
   taskId?: string;
+  /**
+   * Observed device title, present only when it passes the free-text egress
+   * check. The folder name and external key are never published.
+   */
+  observedTitle?: string;
 }
 
 export interface PublicationGoal {
@@ -551,6 +556,20 @@ export function assertSafeAuxiliary(value: unknown, field: string, depth = 0): v
   }
 }
 
+/**
+ * A device title is observed from a harness, not written as shared work. One
+ * that carries a path or credential is left out of the snapshot, so it neither
+ * leaves this Mac nor blocks publication of the rest of the workspace.
+ */
+export function isPublishableObservedTitle(title: string): boolean {
+  return (
+    !FORBIDDEN_CREDENTIAL_TEXT_RE.test(title) &&
+    !FORBIDDEN_PATH_TEXT_RES.some((pattern) => pattern.test(title)) &&
+    !FORBIDDEN_URL_USERINFO_RE.test(title) &&
+    !hasCredentialBearingQuery(title)
+  );
+}
+
 function assertNoForbiddenFreeText(value: unknown, field: string): void {
   if (typeof value === "string") {
     if (FORBIDDEN_CREDENTIAL_TEXT_RE.test(value)) {
@@ -653,8 +672,9 @@ function acceptedSourceSchemaVersion(version: number, field: string): number {
 }
 
 function parseSession(value: unknown): PublicationSession {
-  const row = exact(value, ["id", "agentId", "humanId", "harness", "startedAt", "endedAt", "taskId"], "session");
+  const row = exact(value, ["id", "agentId", "humanId", "harness", "startedAt", "endedAt", "taskId", "observedTitle"], "session");
   const taskId = optionalIdentifier(row.taskId, "session.taskId");
+  const observedTitle = optionalText(row.observedTitle, "session.observedTitle", 240);
   return {
     id: identifier(row.id, "session.id"),
     agentId: identifier(row.agentId, "session.agentId"),
@@ -663,6 +683,7 @@ function parseSession(value: unknown): PublicationSession {
     startedAt: timestamp(row.startedAt, "session.startedAt"),
     ...(optionalTimestamp(row.endedAt, "session.endedAt") === undefined ? {} : { endedAt: optionalTimestamp(row.endedAt, "session.endedAt")! }),
     ...(taskId === undefined ? {} : { taskId }),
+    ...(observedTitle === undefined ? {} : { observedTitle }),
   };
 }
 

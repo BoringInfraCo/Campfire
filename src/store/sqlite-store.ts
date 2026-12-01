@@ -5,10 +5,19 @@ import {
   type AttentionCountSqlRow,
   type AttentionTipSqlRow,
 } from "./attention-queries.js";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { normalizeDeliveryLimit } from "../bridge/retry.js";
 import { Conflict } from "../domain/errors.js";
 import { mapShare, type AgentSessionShareRow } from "./agent-session-share-schema.js";
+import {
+  DECIDE_ACCEPT_SQL, DECIDE_DECLINE_SQL, EXPIRE_OPEN_INSTRUCTIONS_SQL, INSERT_INSTRUCTION_SQL, REDACT_ALL_INSTRUCTIONS_SQL,
+  REDACT_INSTRUCTION_SQL, SELECT_OPEN_INSTRUCTIONS_SQL, SETTLE_INSTRUCTION_SQL, SET_CONTROL_SQL, deliverInstructionsSql,
+  insertInstructionParams, isInstructionRequestConflict, isInstructionSeqConflict, mapControl, mapInstruction, setControlParams,
+  type AgentSessionControlRow, type AgentSessionInstructionRow,
+} from "./agent-session-instruction-schema.js";
 import type { AgentSessionRuntimeReport, SessionFailureKind, SessionRuntimeState } from "../domain/session-runtime.js";
 import { applyMigrations } from "./migrations.js";
 import { issueEnrollmentStatements, revokeEnrollmentStatements, declineEnrollmentStatements, provisionEnrollmentStatements, provisionOwnedAgentStatements,
@@ -133,9 +142,22 @@ import {
   pageTasksSql,
   recentContributionsSql,
   takeLimitPlusOne,
+  countWorkspaceMessagesSql,
+  pageWorkspaceMessagesSql,
   type ObjectPage,
   type ParticipantPageRow,
 } from "./context-queries.js";
+import {
+  INSERT_MESSAGE_REFERENCE_SQL,
+  INSERT_WORKSPACE_MESSAGE_SQL,
+  isMessageRequestConflict,
+  mapMessageReference,
+  mapWorkspaceMessage,
+  messageReferenceInsertParams,
+  workspaceMessageInsertParams,
+  type MessageReferenceRow,
+  type WorkspaceMessageRow,
+} from "./conversation-records.js";
 import {
   countRecallDecisionSetSql,
   countRecallSectionSql,
@@ -188,12 +210,15 @@ interface AgentSessionRow {
   started_at: string;
   ended_at: string | null;
   task_id: string | null;
+  external_key: string | null;
+  observed_title: string | null;
+  folder_name: string | null;
 }
 
 interface AgentSessionRuntimeRow {
   session_id: string;
   workspace_id: string;
-  task_id: string;
+  task_id: string | null;
   state: string;
   origin: string;
   sequence: number;
@@ -456,6 +481,9 @@ function mapAgentSession(row: AgentSessionRow): AgentSession {
     harness: row.harness,
     startedAt: row.started_at,
     endedAt: row.ended_at ?? undefined,
+    ...(row.external_key === null ? {} : { externalKey: row.external_key }),
+    ...(row.observed_title === null ? {} : { observedTitle: row.observed_title }),
+    ...(row.folder_name === null ? {} : { folderName: row.folder_name }),
   };
 }
 
@@ -463,7 +491,7 @@ function mapRuntime(row: AgentSessionRuntimeRow): AgentSessionRuntimeReport {
   return {
     sessionId: row.session_id,
     workspaceId: row.workspace_id,
-    taskId: row.task_id,
+    ...(row.task_id === null ? {} : { taskId: row.task_id }),
     state: row.state as SessionRuntimeState,
     origin: "local_supervisor",
     sequence: row.sequence,
@@ -739,6 +767,10 @@ const CONTRIBUTION_INSERT_SQL = `INSERT INTO contributions (
 const APPEND_POSITION_ATTEMPTS = 3;
 
 /** Only a lost race on the per-workspace position is retried. Other constraints propagate. */
+function instructionRevisionMismatch(): Conflict {
+  return new Conflict("The record changed before this write could commit", { recoveryCode: "revision_mismatch" });
+}
+
 function isAppendPositionConflict(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const code = "code" in error && typeof error.code === "string" ? error.code : "";
@@ -854,7 +886,10 @@ function createSqliteStore(db: Database.Database): CampfireStore {
 
     createAgentSession(session) {
       db.prepare(
-        "INSERT INTO agent_sessions (id, agent_id, human_id, workspace_id, harness, started_at, ended_at, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        `INSERT INTO agent_sessions (
+           id, agent_id, human_id, workspace_id, harness, started_at, ended_at, task_id,
+           external_key, observed_title, folder_name
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         session.id,
         session.agentId,
@@ -864,12 +899,34 @@ function createSqliteStore(db: Database.Database): CampfireStore {
         session.startedAt,
         session.endedAt ?? null,
         session.taskId ?? null,
+        session.externalKey ?? null,
+        session.observedTitle ?? null,
+        session.folderName ?? null,
       );
     },
 
     getAgentSession(id) {
       const row = db.prepare("SELECT * FROM agent_sessions WHERE id = ?").get(id) as AgentSessionRow | undefined;
       return row ? mapAgentSession(row) : undefined;
+    },
+
+    findAgentSessionByExternalKey(externalKey) {
+      const row = db.prepare("SELECT * FROM agent_sessions WHERE external_key = ?").get(externalKey) as
+        | AgentSessionRow
+        | undefined;
+      return row ? mapAgentSession(row) : undefined;
+    },
+
+    updateAgentSessionObservation(id, patch) {
+      if (patch.folderName === undefined) {
+        db.prepare("UPDATE agent_sessions SET observed_title = ? WHERE id = ?").run(patch.observedTitle, id);
+        return;
+      }
+      db.prepare("UPDATE agent_sessions SET observed_title = ?, folder_name = ? WHERE id = ?").run(
+        patch.observedTitle,
+        patch.folderName,
+        id,
+      );
     },
 
     endAgentSession(id, endedAt) {
@@ -901,7 +958,7 @@ function createSqliteStore(db: Database.Database): CampfireStore {
       ).run(
         report.sessionId,
         report.workspaceId,
-        report.taskId,
+        report.taskId ?? null,
         report.state,
         report.origin,
         report.sequence,
@@ -966,6 +1023,101 @@ function createSqliteStore(db: Database.Database): CampfireStore {
         .prepare("SELECT session_id FROM agent_session_shares WHERE workspace_id = ? AND revoked_at IS NULL")
         .all(workspaceId) as Array<{ session_id: string }>;
       return rows.map((row) => row.session_id);
+    },
+
+    getAgentSessionControl(sessionId) {
+      const row = db.prepare("SELECT * FROM agent_session_control WHERE session_id = ?").get(sessionId) as
+        | AgentSessionControlRow
+        | undefined;
+      return row ? mapControl(row) : undefined;
+    },
+
+    setAgentSessionControl(control) {
+      const result = db.prepare(SET_CONTROL_SQL).run(...setControlParams(control));
+      if (result.changes !== 1) throw instructionRevisionMismatch();
+    },
+
+    insertAgentSessionInstruction(input) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const result = db.prepare(INSERT_INSTRUCTION_SQL).run(...insertInstructionParams(input));
+          if (result.changes !== 1) throw instructionRevisionMismatch();
+          break;
+        } catch (error) {
+          if (isInstructionRequestConflict(error)) {
+            throw new Conflict("This requestId was already used for an instruction", {
+              recoveryCode: "instruction_request_exists",
+            });
+          }
+          if (!isInstructionSeqConflict(error) || attempt === 2) throw error;
+        }
+      }
+      const row = db.prepare("SELECT * FROM agent_session_instructions WHERE id = ?").get(input.id) as AgentSessionInstructionRow;
+      return mapInstruction(row);
+    },
+
+    getAgentSessionInstruction(id) {
+      const row = db.prepare("SELECT * FROM agent_session_instructions WHERE id = ?").get(id) as
+        | AgentSessionInstructionRow
+        | undefined;
+      return row ? mapInstruction(row) : undefined;
+    },
+
+    getAgentSessionInstructionByRequest(sessionId, senderId, requestId) {
+      const row = db
+        .prepare("SELECT * FROM agent_session_instructions WHERE session_id = ? AND sender_id = ? AND request_id = ?")
+        .get(sessionId, senderId, requestId) as AgentSessionInstructionRow | undefined;
+      return row ? mapInstruction(row) : undefined;
+    },
+
+    listAgentSessionInstructions(sessionId, afterSeq, limit) {
+      return (
+        db
+          .prepare("SELECT * FROM agent_session_instructions WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+          .all(sessionId, afterSeq, limit) as AgentSessionInstructionRow[]
+      ).map(mapInstruction);
+    },
+
+    listRecentAgentSessionInstructions(sessionId, limit) {
+      return (
+        db
+          .prepare("SELECT * FROM agent_session_instructions WHERE session_id = ? ORDER BY seq DESC LIMIT ?")
+          .all(sessionId, limit) as AgentSessionInstructionRow[]
+      ).map(mapInstruction);
+    },
+
+    listOpenAgentSessionInstructions(sessionId, limit) {
+      return (db.prepare(SELECT_OPEN_INSTRUCTIONS_SQL).all(sessionId, limit) as AgentSessionInstructionRow[]).map(mapInstruction);
+    },
+
+    settleAgentSessionInstructions(settles) {
+      for (const settle of settles) db.prepare(SETTLE_INSTRUCTION_SQL).run(settle.reason, settle.at, settle.id, settle.from);
+    },
+
+    redactAgentSessionInstructions(ids, redactedAt) {
+      for (const id of ids) db.prepare(REDACT_INSTRUCTION_SQL).run(redactedAt, id);
+    },
+
+    decideAgentSessionInstruction(input) {
+      const result =
+        input.decision === "accept"
+          ? db.prepare(DECIDE_ACCEPT_SQL).run(input.now, input.decidedBy, input.acceptedExpiresAt, input.id, input.now)
+          : db.prepare(DECIDE_DECLINE_SQL).run(input.now, input.decidedBy, input.id, input.now);
+      return result.changes === 1;
+    },
+
+    expireOpenAgentSessionInstructions(sessionId, reason, at) {
+      db.prepare(EXPIRE_OPEN_INSTRUCTIONS_SQL).run(reason, at, sessionId);
+    },
+
+    redactAllAgentSessionInstructions(sessionId, redactedAt) {
+      db.prepare(REDACT_ALL_INSTRUCTIONS_SQL).run(redactedAt, sessionId);
+    },
+
+    deliverAgentSessionInstructions(ids, now) {
+      if (ids.length === 0) return [];
+      const rows = db.prepare(deliverInstructionsSql(ids.length)).all(now, ...ids, now) as AgentSessionInstructionRow[];
+      return rows.map(mapInstruction).sort((a, b) => a.seq - b.seq);
     },
 
     // --- workspaces ---
@@ -1328,6 +1480,55 @@ function createSqliteStore(db: Database.Database): CampfireStore {
         .prepare("SELECT * FROM artifacts WHERE workspace_id = ? ORDER BY created_at, rowid")
         .all(workspaceId) as ArtifactRow[];
       return rows.map(mapArtifact);
+    },
+
+    // --- workspace conversation ---
+    createWorkspaceMessage(message) {
+      db.prepare(INSERT_WORKSPACE_MESSAGE_SQL).run(...workspaceMessageInsertParams(message));
+    },
+
+    getWorkspaceMessage(id) {
+      const row = db.prepare("SELECT * FROM workspace_messages WHERE id = ?").get(id) as WorkspaceMessageRow | undefined;
+      return row ? mapWorkspaceMessage(row) : undefined;
+    },
+
+    getWorkspaceMessageByRequest(workspaceId, authorActorId, requestId) {
+      const row = db
+        .prepare(
+          "SELECT * FROM workspace_messages WHERE workspace_id = ? AND created_by_actor_id = ? AND request_id = ? LIMIT 1",
+        )
+        .get(workspaceId, authorActorId, requestId) as WorkspaceMessageRow | undefined;
+      return row ? mapWorkspaceMessage(row) : undefined;
+    },
+
+    insertWorkspaceMessageReference(reference) {
+      db.prepare(INSERT_MESSAGE_REFERENCE_SQL).run(...messageReferenceInsertParams(reference));
+    },
+
+    listWorkspaceMessageReferences(messageId) {
+      const rows = db
+        .prepare("SELECT * FROM workspace_message_references WHERE message_id = ? ORDER BY rowid")
+        .all(messageId) as MessageReferenceRow[];
+      return rows.map(mapMessageReference);
+    },
+
+    pageWorkspaceMessages(workspaceId, query) {
+      const statement = pageWorkspaceMessagesSql(workspaceId, query);
+      const rows = db
+        .prepare(statement.sql)
+        .all(...statement.params) as Array<WorkspaceMessageRow & { entry_rowid: number }>;
+      // Ascending rows; the extra oldest row (beyond `limit`) proves older rows exist.
+      let olderExist = false;
+      if (rows.length > query.limit) {
+        olderExist = true;
+        rows.shift();
+      }
+      return { items: rows.map(mapWorkspaceMessage), olderExist };
+    },
+
+    countWorkspaceMessages(workspaceId) {
+      const statement = countWorkspaceMessagesSql(workspaceId);
+      return readCount(db.prepare(statement.sql).get(...statement.params) as { count: number } | undefined);
     },
 
     // --- action proposals (ACT-001) ---
@@ -2183,6 +2384,39 @@ export function openSqliteStore(databasePath: string, options?: SqliteStoreOptio
 
 export function openInMemoryStore(options?: SqliteStoreOptions): CampfireStore {
   return openSqliteStore(":memory:", options);
+}
+
+/**
+ * An in-memory copy of a database that must not change. The file and its journal
+ * are only read: they are copied into a private directory, loaded, and the copy
+ * is removed. The copy is migrated; writes through the returned store fail.
+ */
+export function openSnapshotSqliteStore(databasePath: string): CampfireStore {
+  const staging = mkdtempSync(join(tmpdir(), "campfire-snapshot-"));
+  let image: Buffer;
+  try {
+    const copy = join(staging, "snapshot.db");
+    for (const suffix of ["", "-wal"]) {
+      if (suffix !== "" && !existsSync(`${databasePath}${suffix}`)) continue;
+      copyFileSync(databasePath + suffix, copy + suffix);
+      chmodSync(copy + suffix, 0o600);
+    }
+    const source = new Database(copy);
+    try {
+      // Folds the journal into the copy. An in-memory image cannot be in WAL mode.
+      source.pragma("journal_mode = DELETE");
+      image = source.serialize();
+    } finally {
+      source.close();
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  const db = new Database(image);
+  db.pragma("foreign_keys = ON");
+  applyMigrations(db);
+  db.pragma("query_only = ON");
+  return createSqliteStore(db);
 }
 
 /** Read-only open for operator inspection. Does not migrate or take the write lock. */

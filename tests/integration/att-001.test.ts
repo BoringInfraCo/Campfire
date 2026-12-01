@@ -848,6 +848,8 @@ describe("ATT-001 D6 — boundedness and compatibility", () => {
       "get_agent_session_watch",
       "get_workspace_attention",
       "get_action_proposal",
+      // Workspace conversation: the Viewer reads messages; it still refuses every write.
+      "list_messages",
     ]);
 
     const server = createCampfireMcpServer({ service, identity: { ctx: ctxA } as ServerIdentity });

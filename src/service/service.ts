@@ -7,6 +7,7 @@
 import type { ActorContext } from "./authorization.js";
 import type { AgentSessionRuntimeReport, DerivedSessionRuntimeState } from "../domain/session-runtime.js";
 import type { SessionWatchActivityItem, SessionWatchState } from "../domain/session-watch.js";
+import type { InstructionReason, InstructionStatus } from "../domain/session-instruction.js";
 import type {
   ActionProposal,
   ActionProviderRef,
@@ -22,6 +23,7 @@ import type { AttentionResult, GetWorkspaceAttentionInput } from "../domain/atte
 import type { CampfireHandoffPacket, WorkspaceRecall } from "../domain/recall.js";
 import type {
   ActorRef,
+  ActorType,
   Agent,
   AgentSession,
   Artifact,
@@ -35,6 +37,7 @@ import type {
   FindingEvidenceRelation,
   Goal,
   Human,
+  MessageReferenceKind,
   ParticipantRole,
   Task,
   TaskStatus,
@@ -93,6 +96,30 @@ export interface ListAgentSessionsInput {
   workspaceId: string;
   cursor?: string;
   limit?: number;
+}
+
+export interface EnsureDeviceWorkspaceResult {
+  workspaceId: string;
+  name: "This Mac";
+}
+
+export interface ObserveDeviceSessionInput {
+  workspaceId: string;
+  harness: string;
+  externalKey: string;
+  title: string;
+  state: string;
+  folderName?: string;
+}
+
+export interface ObserveDeviceSessionResult {
+  sessionId: string;
+  workspaceId: string;
+  harness: string;
+  externalKey: string;
+  title: string;
+  state: "running" | "idle" | "exited";
+  folderName?: string;
 }
 
 export interface ListedAgentSession {
@@ -162,6 +189,121 @@ export interface AgentSessionWatch {
     /** Last returned position when more items exist; null when the page is the end. */
     nextCursor: number | null;
   };
+  /** SES-001 A3: who may instruct this session right now. */
+  control: AgentSessionControlView;
+  /** SES-001 A3: the newest instructions (oldest first within the window); text only for the owner, sender and controller. */
+  instructions: {
+    items: AgentSessionInstructionSummary[];
+    pending: number;
+  };
+}
+
+export interface AgentSessionControlView {
+  state: "owner" | "delegated";
+  controller: { id: string; name: string };
+  /** Monotonic; 0 when the session has never been delegated. */
+  version: number;
+  /** When delegation began; absent while the owner holds control. */
+  since?: string;
+}
+
+export interface AgentSessionInstructionSummary {
+  id: string;
+  seq: number;
+  status: InstructionStatus;
+  sender: { id: string; name: string };
+  createdAt: string;
+  /** Present only for the owner, the sender and the current controller, and only until redaction. */
+  text?: string;
+  /** True once the text has been redacted. */
+  redacted?: true;
+}
+
+export interface AgentSessionInstructionDetail extends AgentSessionInstructionSummary {
+  statusReason?: InstructionReason;
+  controlVersion: number;
+  expiresAt: string;
+  decidedAt?: string;
+  deliveredAt?: string;
+}
+
+export interface InstructAgentSessionInput {
+  workspaceId: string;
+  sessionId: string;
+  requestId: string;
+  text: string;
+  expectedControlVersion?: number;
+}
+
+export interface InstructAgentSessionResult {
+  instruction: {
+    id: string;
+    seq: number;
+    status: InstructionStatus;
+    createdAt: string;
+    expiresAt: string;
+    sender: { id: string; name: string };
+    controlVersion: number;
+  };
+  replayed: boolean;
+  control: AgentSessionControlView;
+}
+
+export interface DecideAgentSessionInstructionInput {
+  workspaceId: string;
+  sessionId: string;
+  instructionId: string;
+  decision: "accept" | "decline";
+}
+
+export interface DecideAgentSessionInstructionResult {
+  instruction: AgentSessionInstructionDetail;
+  control: AgentSessionControlView;
+}
+
+export interface GrantAgentSessionControlInput {
+  workspaceId: string;
+  sessionId: string;
+  controllerHumanId: string;
+  expectedVersion?: number;
+}
+
+export interface RevokeAgentSessionControlInput {
+  workspaceId: string;
+  sessionId: string;
+}
+
+export interface AgentSessionControlResult {
+  sessionId: string;
+  control: AgentSessionControlView;
+  /** False when the request matched the current state (nothing written). */
+  changed: boolean;
+  /** Instructions that were not yet delivered and are now expired. */
+  expiredInstructions: number;
+}
+
+export interface ListAgentSessionInstructionsInput {
+  workspaceId: string;
+  sessionId: string;
+  afterSeq?: number;
+  limit?: number;
+}
+
+export interface AgentSessionInstructionPage {
+  items: AgentSessionInstructionDetail[];
+  /** The last returned seq when more items exist; null at the end. */
+  nextAfterSeq: number | null;
+}
+
+/** One accepted instruction handed to the targeted agent through get_workspace_context. */
+export interface AgentSessionInstructionMessage {
+  id: string;
+  seq: number;
+  from: { id: string; name: string };
+  text: string;
+  /** Always states that the message is not from the owner and is untrusted. */
+  framing: string;
+  acceptedAt?: string;
 }
 
 export interface AgentSessionListPage {
@@ -305,6 +447,71 @@ export interface AddArtifactInput {
   title: string;
   uriOrPath: string;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * Workspace conversation. Conversation is NOT a work mutation: sendMessage
+ * records no Contribution, no domain event, and no outbox webhook, so the
+ * activity audit feed stays about durable work state and a chat cannot flood
+ * it. Messages are append-only in v1 (no edit, no delete) and live with the
+ * workspace. `requestId` (required on the wire) is the idempotency key, unique
+ * per workspace and author: the same requestId with the same text replays the
+ * stored message unchanged, with different text it is a Conflict.
+ */
+export interface SendWorkspaceMessageInput {
+  workspaceId: string;
+  requestId: string;
+  text: string;
+  /** At most 4; each kind is from the closed vocabulary and must exist in the same workspace. */
+  references?: Array<{ kind: MessageReferenceKind; id: string; title?: string }>;
+}
+
+export interface ListWorkspaceMessagesInput {
+  workspaceId: string;
+  /** Page of rows strictly older than this message. Omit for the newest page. */
+  before?: string;
+  limit?: number;
+}
+
+/** The author as decorated on read: the actor plus its stored display name. */
+export interface WorkspaceMessageAuthor {
+  actorId: string;
+  actorType: ActorType;
+  /** Omitted when the actor's stored display name is unknown. */
+  name?: string;
+}
+
+/** The wire reference: the referenced record's kind, id, and resolved title. */
+export interface WorkspaceMessageReferenceView {
+  kind: MessageReferenceKind;
+  id: string;
+  title?: string;
+}
+
+export interface WorkspaceMessageView {
+  id: string;
+  workspaceId: string;
+  createdAt: string;
+  author: WorkspaceMessageAuthor;
+  text: string;
+  /** Provenance as recorded. `author` is the decorated read view of the same actor. */
+  createdBy: ActorRef;
+  agentSessionId?: string;
+  references?: WorkspaceMessageReferenceView[];
+}
+
+export interface WorkspaceMessagePage {
+  schemaVersion: 1;
+  workspaceId: string;
+  /** Ascending created_at; the newest page of the workspace. */
+  items: WorkspaceMessageView[];
+  total: number;
+  returned: number;
+  truncated: boolean;
+  /** Rows strictly older than this page exist; continue with `nextBefore`. */
+  olderExist: boolean;
+  /** The page's oldest message id, present only when `olderExist`. */
+  nextBefore?: string;
 }
 
 export interface WorkspaceSummary {
@@ -793,12 +1000,21 @@ export interface CampfireService {
   joinWorkspace(ctx: ActorContext, input: JoinWorkspaceInput): WorkspaceParticipant;
   inviteToWorkspace(ctx: ActorContext, input: InviteToWorkspaceInput): WorkspaceInvite;
   registerAgentSession(ctx: ActorContext, input: RegisterAgentSessionInput): AgentSession;
+  ensureDeviceWorkspace(ctx: ActorContext, input: Record<string, never> | object): EnsureDeviceWorkspaceResult;
+  observeDeviceSession(ctx: ActorContext, input: ObserveDeviceSessionInput): ObserveDeviceSessionResult;
   reportAgentSessionRuntime(ctx: ActorContext, input: ReportAgentSessionRuntimeInput): AgentSessionRuntimeReport;
   listAgentSessions(ctx: ActorContext, input: ListAgentSessionsInput): AgentSessionListPage;
   endAgentSession(ctx: ActorContext, sessionId: string): void;
   shareAgentSession(ctx: ActorContext, input: ShareAgentSessionInput): AgentSessionShareResult;
   unshareAgentSession(ctx: ActorContext, input: ShareAgentSessionInput): AgentSessionUnshareResult;
   getAgentSessionWatch(ctx: ActorContext, input: GetAgentSessionWatchInput): AgentSessionWatch;
+  instructAgentSession(ctx: ActorContext, input: InstructAgentSessionInput): InstructAgentSessionResult;
+  decideAgentSessionInstruction(ctx: ActorContext, input: DecideAgentSessionInstructionInput): DecideAgentSessionInstructionResult;
+  grantAgentSessionControl(ctx: ActorContext, input: GrantAgentSessionControlInput): AgentSessionControlResult;
+  revokeAgentSessionControl(ctx: ActorContext, input: RevokeAgentSessionControlInput): AgentSessionControlResult;
+  listAgentSessionInstructions(ctx: ActorContext, input: ListAgentSessionInstructionsInput): AgentSessionInstructionPage;
+  /** Agent pull: marks the calling agent session's accepted instructions delivered and returns them. Empty for anyone else. */
+  takeAgentSessionInstructions(ctx: ActorContext, workspaceId: string): AgentSessionInstructionMessage[];
 
   createGoal(ctx: ActorContext, input: CreateGoalInput): Goal;
   updateGoal(ctx: ActorContext, input: UpdateGoalInput): Goal;
@@ -816,6 +1032,16 @@ export interface CampfireService {
   createTask(ctx: ActorContext, input: CreateTaskInput): Task;
   updateTask(ctx: ActorContext, input: UpdateTaskInput): Task;
   addArtifact(ctx: ActorContext, input: AddArtifactInput): Artifact;
+
+  /**
+   * Send one workspace conversation message. Idempotent per (workspace, author,
+   * requestId): the same requestId with the same text replays the stored
+   * message unchanged; with different text it is a Conflict. Conversation is
+   * not a work mutation — no contribution, no outbox event, no webhook.
+   */
+  sendMessage(ctx: ActorContext, input: SendWorkspaceMessageInput): WorkspaceMessageView;
+  /** Newest page of workspace messages, ascending, with an older-exists flag. */
+  listMessagesPage(ctx: ActorContext, input: ListWorkspaceMessagesInput): WorkspaceMessagePage;
 
   propose_action(ctx: ActorContext, input: ProposeActionInput): ActionProposalView;
   review_action(ctx: ActorContext, input: ReviewActionInput): ActionProposalView;

@@ -213,10 +213,13 @@ function insertParticipant(participant: PublicationSnapshot["participants"][numb
   ).bind(workspaceId, participant.actorId, participant.actorType, participant.role, participant.joinedAt);
 }
 
+/** The title column is named only when a title arrived, so other imports do not depend on migrations/0019. */
 function insertSession(row: PublicationSnapshot["sessions"][number], workspaceId: string, db: D1Database): D1PreparedStatement {
+  const titleColumn = row.observedTitle === undefined ? "" : ", observed_title";
+  const titleValue = row.observedTitle === undefined ? [] : [row.observedTitle];
   return db.prepare(
-    "INSERT INTO agent_sessions (id, agent_id, human_id, workspace_id, harness, started_at, ended_at, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).bind(row.id, row.agentId, row.humanId, workspaceId, row.harness, row.startedAt, row.endedAt ?? null, row.taskId ?? null);
+    `INSERT INTO agent_sessions (id, agent_id, human_id, workspace_id, harness, started_at, ended_at, task_id${titleColumn}) VALUES (?, ?, ?, ?, ?, ?, ?, ?${titleValue.length === 0 ? "" : ", ?"})`,
+  ).bind(row.id, row.agentId, row.humanId, workspaceId, row.harness, row.startedAt, row.endedAt ?? null, row.taskId ?? null, ...titleValue);
 }
 
 function insertGoal(row: PublicationSnapshot["goals"][number], workspaceId: string, db: D1Database): D1PreparedStatement {

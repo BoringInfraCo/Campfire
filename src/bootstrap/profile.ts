@@ -630,6 +630,23 @@ export function rememberOwnedLocalAgent(
   rememberProfileAgents(merged, env);
 }
 
+/**
+ * Keep the credential of an agent the device mirror enrolled, so a later
+ * `campfire up` or `campfire connect` can use that same agent. Writes nothing
+ * unless the active local profile belongs to the owning human, and never
+ * replaces a credential already saved for the harness.
+ */
+export function rememberDeviceAgent(
+  agent: ProfileAgent & { humanId: string },
+  token: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const profile = loadAnyProfile(env);
+  if (profile === undefined || profile.mode === "remote" || profile.humanId !== agent.humanId) return;
+  if (loadCredentials(env)?.agents?.[agent.harness] !== undefined) return;
+  rememberOwnedLocalAgent({ id: agent.id, name: agent.name, harness: agent.harness }, token, env);
+}
+
 export function persistOnboardProfile(
   input: {
     databasePath: string;

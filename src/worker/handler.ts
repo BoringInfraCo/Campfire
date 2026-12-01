@@ -99,6 +99,9 @@ const VIEWER_READ_METHODS = [
   "get_agent_session_watch",
   "get_workspace_attention",
   "get_action_proposal",
+  // Workspace conversation. Reads only; the Viewer still refuses every write,
+  // including add_message. Mirrors src/viewer/server.ts.
+  "list_messages",
 ] as const;
 
 type ViewerReadMethod = (typeof VIEWER_READ_METHODS)[number];

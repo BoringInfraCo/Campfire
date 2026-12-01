@@ -20,12 +20,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { loadConfig } from "../config.js";
-import { createRuntime, type CampfireRuntime } from "../runtime.js";
+import { openOperatorDatabase } from "../bootstrap/operator-database.js";
 import { loadAnyProfile, readOperatorHumanToken } from "../bootstrap/profile.js";
 import { resolveRemoteAccess } from "../bootstrap/remote-profile.js";
 import { campfireHttpCall } from "../http/client.js";
-import { dispatchCampfireMethod } from "../http/dispatch.js";
-import { assertLocalWritesAllowed, isPublicationBlockedMethod } from "../publication/state.js";
 import { ValidationError } from "../domain/errors.js";
 import type { ActorRef } from "../domain/types.js";
 
@@ -35,6 +33,12 @@ export interface OperatorCall {
   url: string;
   /** The resolved operator human identity, for receipts and access logs. */
   actor: ActorRef;
+  /**
+   * The operator's display name when the local profile resolved it. The
+   * remote path resolves the actor id only (whoami), so this stays
+   * undefined there and /health omits the name key.
+   */
+  humanName?: string;
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   /** Close after the bridge stops. Remote profiles close nothing. */
   close(): Promise<void>;
@@ -85,10 +89,10 @@ export async function resolveOperatorCall(
   }
   const config = loadConfig();
   ensureParentDir(config.databasePath);
-  const runtime: CampfireRuntime = createRuntime(config);
+  const local = openOperatorDatabase(config);
   try {
-    const actor = runtime.service.resolveToken(humanToken);
-    const human = runtime.store.getHuman(actor.actorId);
+    const actor = local.runtime.service.resolveToken(humanToken);
+    const human = local.runtime.store.getHuman(actor.actorId);
     if (human === undefined) {
       throw new ValidationError("The stored operator credential is not a human.", { field: "credentials" });
     }
@@ -102,16 +106,14 @@ export async function resolveOperatorCall(
       // dependency: the closure writes through the in-process service.
       url: profile.url,
       actor: { actorId: actor.actorId, actorType: "human" },
-      call: (method, params) => {
-        if (isPublicationBlockedMethod(method)) assertLocalWritesAllowed(config.databasePath);
-        return Promise.resolve(dispatchCampfireMethod(runtime.service, ctx, method, params ?? {}));
-      },
+      humanName: human.displayName,
+      call: (method, params) => Promise.resolve(local.dispatch(ctx, method, params ?? {})),
       async close(): Promise<void> {
-        runtime.close();
+        local.close();
       },
     };
   } catch (error) {
-    runtime.close();
+    local.close();
     throw error;
   }
 }

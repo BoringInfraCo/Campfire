@@ -9,6 +9,12 @@ import type { AttentionSnapshot, AttentionSnapshotRequest } from "../domain/atte
 import type { AgentSessionRuntimeReport } from "../domain/session-runtime.js";
 import type { AgentSessionShare } from "../domain/session-watch.js";
 import type {
+  AgentSessionControl,
+  AgentSessionInstruction,
+  InstructionReason,
+  InstructionStatus,
+} from "../domain/session-instruction.js";
+import type {
   ActionProposal,
   ActionReceipt,
 } from "../domain/action-proposal.js";
@@ -39,12 +45,14 @@ import type {
   FindingCurrentness,
   Goal,
   Human,
+  MessageReference,
   Organization,
   ParticipantRole,
   Task,
   Team,
   Workspace,
   WorkspaceInvite,
+  WorkspaceMessage,
   WorkspaceParticipant,
   WorkspaceStatus,
   GoalStatus,
@@ -60,6 +68,8 @@ import type {
   ParticipantObjectPage,
   ParticipantPageQuery,
   RecordHistoryQuery,
+  WorkspaceMessagePage,
+  WorkspaceMessagePageQuery,
 } from "./context-queries.js";
 import type { RecallSectionName } from "../domain/recall.js";
 import type {
@@ -215,6 +225,9 @@ export interface CampfireStore {
 
   createAgentSession(session: AgentSession): void;
   getAgentSession(id: string): AgentSession | undefined;
+  findAgentSessionByExternalKey(externalKey: string): AgentSession | undefined;
+  /** Updates the observed title and, when folderName is set, the basename only. */
+  updateAgentSessionObservation(id: string, patch: { observedTitle: string; folderName?: string | null }): void;
   endAgentSession(id: string, endedAt: string): void;
   listAgentSessions(workspaceId: string): AgentSession[];
   upsertAgentSessionRuntime(report: AgentSessionRuntimeReport): void;
@@ -228,6 +241,53 @@ export interface CampfireStore {
   /** Idempotent: only an active share is revoked. */
   revokeAgentSessionShare(sessionId: string, revokedAt: string): void;
   listActiveAgentSessionShareIds(workspaceId: string): string[];
+
+  // --- SES-001 A3 instructions and control (operational tables; text never leaves them) ---
+  getAgentSessionControl(sessionId: string): AgentSessionControl | undefined;
+  /**
+   * Compare-and-set on `expectedVersion` (0 when no row exists). A lost race throws
+   * Conflict recoveryCode revision_mismatch; inside a D1 transaction it fails the batch.
+   */
+  setAgentSessionControl(control: {
+    sessionId: string;
+    workspaceId: string;
+    controllerHumanId: string | null;
+    expectedVersion: number;
+    version: number;
+    updatedBy: string;
+    updatedAt: string;
+  }): void;
+  /**
+   * Guarded insert: seq is assigned in SQL and the share, live session, control version, caps and
+   * per-sender interval are checked in the same statement. A lost guard throws Conflict
+   * recoveryCode revision_mismatch; a repeated (session, sender, requestId) throws Conflict
+   * recoveryCode instruction_request_exists.
+   */
+  insertAgentSessionInstruction(input: NewAgentSessionInstruction): AgentSessionInstruction;
+  getAgentSessionInstruction(id: string): AgentSessionInstruction | undefined;
+  getAgentSessionInstructionByRequest(sessionId: string, senderId: string, requestId: string): AgentSessionInstruction | undefined;
+  /** Oldest first, strictly after `afterSeq`. */
+  listAgentSessionInstructions(sessionId: string, afterSeq: number, limit: number): AgentSessionInstruction[];
+  /** Newest first. */
+  listRecentAgentSessionInstructions(sessionId: string, limit: number): AgentSessionInstruction[];
+  /** Rows that may still need a lazy write: not final, or still holding text. Oldest first, bounded. */
+  listOpenAgentSessionInstructions(sessionId: string, limit: number): AgentSessionInstruction[];
+  /** Persist derived expiry. Each update applies only while the row is still in `from`. */
+  settleAgentSessionInstructions(settles: Array<{ id: string; from: InstructionStatus; reason: InstructionReason; at: string }>): void;
+  redactAgentSessionInstructions(ids: string[], redactedAt: string): void;
+  /** Applies only to a pending, unexpired row; returns whether it applied. */
+  decideAgentSessionInstruction(input: {
+    id: string;
+    decision: "accept" | "decline";
+    decidedBy: string;
+    now: string;
+    acceptedExpiresAt: string;
+  }): boolean;
+  /** Expire every pending or accepted row of a session (control change, unshare). */
+  expireOpenAgentSessionInstructions(sessionId: string, reason: InstructionReason, at: string): void;
+  redactAllAgentSessionInstructions(sessionId: string, redactedAt: string): void;
+  /** Marks accepted, unexpired rows delivered and returns the rows it changed. */
+  deliverAgentSessionInstructions(ids: string[], now: string): AgentSessionInstruction[];
 
   // --- workspaces ---
   createWorkspace(workspace: Workspace): void;
@@ -289,6 +349,21 @@ export interface CampfireStore {
   createArtifact(artifact: Artifact): void;
   getArtifact(id: string): Artifact | undefined;
   listArtifacts(workspaceId: string): Artifact[];
+
+  // --- workspace conversation ---
+  // Conversation, not a work mutation: creates here record no Contribution and
+  // no outbox event, so the activity audit feed stays about durable work state.
+  // Append-only in v1. createWorkspaceMessage throws the raw unique-constraint
+  // error on a lost idempotent-send race; the service maps it to a replay or a
+  // typed conflict.
+  createWorkspaceMessage(message: WorkspaceMessage): void;
+  getWorkspaceMessage(id: string): WorkspaceMessage | undefined;
+  getWorkspaceMessageByRequest(workspaceId: string, authorActorId: string, requestId: string): WorkspaceMessage | undefined;
+  insertWorkspaceMessageReference(reference: MessageReference): void;
+  listWorkspaceMessageReferences(messageId: string): MessageReference[];
+  /** Newest `limit` messages ascending; `olderExist` says rows below the page remain. */
+  pageWorkspaceMessages(workspaceId: string, query: WorkspaceMessagePageQuery): WorkspaceMessagePage;
+  countWorkspaceMessages(workspaceId: string): number;
 
   // --- activity / provenance ---
   /** Store assigns `appendPosition`. A caller-supplied position is ignored. */
@@ -503,4 +578,23 @@ export interface CampfireStore {
    * `total` is the count of every contribution in the workspace.
    */
   listContributionsBefore(workspaceId: string, contributionId: string, limit: number): ContributionWindow;
+}
+
+export interface NewAgentSessionInstruction {
+  id: string;
+  sessionId: string;
+  workspaceId: string;
+  senderId: string;
+  controlVersion: number;
+  requestId: string;
+  bodyDigest: string;
+  text: string;
+  textBytes: number;
+  status: "pending" | "accepted";
+  statusReason?: InstructionReason;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  guards: { now: string; sendWindowStart: string; maxStored: number; maxPending: number };
 }

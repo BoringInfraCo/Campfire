@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCliEntry } from "../../src/cli/index.js";
 import { createCounterIdSource } from "../../src/domain/ids.js";
+import { campfireHttpCall } from "../../src/http/client.js";
 import { hashToken } from "../../src/service/tokens.js";
 import { acquirePublicationLock, readPublicationCutover, readPublicationState, releasePublicationLock } from "../../src/publication/state.js";
 import { createD1Store, migrateD1 } from "../../src/worker/d1-store.js";
 import { createD1WorkerHandler } from "../../src/worker/handler.js";
+import { openSqliteStore } from "../../src/store/sqlite-store.js";
 import { sqliteD1 } from "../helpers/sqlite-d1.js";
 import { SHR, isolatedProfileEnv, seedShrLocalWorkspace, writeShrLocalProfile } from "../helpers/shr-001.js";
 
@@ -64,6 +66,37 @@ async function hosted(): Promise<string> {
 }
 
 describe("SHR-001 CLI", () => {
+  it("carries a safe observed title into the hosted session list and drops one with a path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shr-title-"));
+    roots.push(root);
+    const env = isolatedProfileEnv(join(root, "mac"));
+    const db = join(root, "mac", "campfire.db");
+    seedShrLocalWorkspace(db);
+    writeShrLocalProfile(env, db);
+    const store = openSqliteStore(db);
+    store.updateAgentSessionObservation(SHR.sessionId, { observedTitle: "Billing notes", folderName: "OnlyBasename" });
+    store.createAgentSession({
+      id: "ses_path_title", agentId: SHR.agentId, humanId: SHR.humanId, workspaceId: SHR.workspaceId, harness: "codex",
+      startedAt: NOW, externalKey: "codex:private-key", observedTitle: "Fix /Users/" + "ada/private",
+    });
+    store.close();
+    process.env = { ...env };
+    for (const key of ["CAMPFIRE_URL", "CAMPFIRE_TOKEN", "CAMPFIRE_HARNESS", "CAMPFIRE_ACTOR_ID", "CAMPFIRE_ACTOR_TYPE", "CAMPFIRE_DB"]) delete process.env[key];
+    const endpoint = await hosted();
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    expect(await runCliEntry(["publish", "--url", endpoint, "--allow-loopback", "--no-connect", "--rehearsal-code", REHEARSAL_CODE, "--json"])).toBe(0);
+    log.mockRestore();
+
+    const token = readPublicationState(env)!.credentials!.humanToken;
+    const page = await campfireHttpCall<{ sessions: Array<{ id: string; taskTitle?: string }> }>({
+      baseUrl: endpoint, token, method: "list_agent_sessions", params: { workspaceId: SHR.workspaceId },
+    });
+    expect(page.sessions.find((session) => session.id === SHR.sessionId)?.taskTitle).toBe("Billing notes");
+    expect(page.sessions.find((session) => session.id === "ses_path_title")?.taskTitle).toBeUndefined();
+    expect(JSON.stringify(page)).not.toMatch(/Users|OnlyBasename|private-key/);
+  });
+
   it("publishes from an ordinary local profile and then issues an invitation", async () => {
     const root = mkdtempSync(join(tmpdir(), "shr-cli-"));
     roots.push(root);

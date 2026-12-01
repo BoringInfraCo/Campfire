@@ -54,13 +54,20 @@ import type {
   WebhookDeliveryRecord,
   WebhookDeliveryStatus,
 } from "../domain/events.js";
-import { Conflict } from "../domain/errors.js";
+import { Conflict, ValidationError } from "../domain/errors.js";
 import type { D1Database, D1PreparedStatement } from "./d1-types.js";
 import { CAMPFIRE_D1_SCHEMA_SQL } from "./schema.js";
 import { ENROLLMENT_ISSUE_REQUEST_COLUMN_SQL, V13_SQL } from "../store/enrollment-issue-request-schema.js";
 import { V14_SQL } from "../store/workspace-create-request-schema.js";
 import { V15_SQL } from "../store/workspace-create-session-claim-schema.js";
 import { V16_SQL } from "../store/agent-session-share-schema.js";
+import { SESSION_OBSERVED_TITLE_COLUMN_SQL } from "../store/session-runtime-schema.js";
+import {
+  DECIDE_ACCEPT_SQL, DECIDE_DECLINE_SQL, EXPIRE_OPEN_INSTRUCTIONS_SQL, INSERT_INSTRUCTION_SQL, REDACT_ALL_INSTRUCTIONS_SQL,
+  REDACT_INSTRUCTION_SQL, SELECT_OPEN_INSTRUCTIONS_SQL, SETTLE_INSTRUCTION_SQL, SET_CONTROL_SQL, V17_SQL, deliverInstructionsSql,
+  insertInstructionParams, isInstructionRequestConflict, isInstructionSeqConflict, mapControl, mapInstruction, setControlParams,
+  type AgentSessionControlRow, type AgentSessionInstructionRow,
+} from "../store/agent-session-instruction-schema.js";
 import { issueEnrollmentStatements, revokeEnrollmentStatements, declineEnrollmentStatements, provisionEnrollmentStatements, provisionOwnedAgentStatements,
   LIST_ACTIVE_ENROLLMENT_INVITATIONS_SQL, ENROLLMENT_BY_ISSUE_REQUEST_SQL, isIssueRequestConflict, mapEnrollmentInvitation, mapOwnedAgentEnrollment, type EnrollmentStatement, type EnrollmentInvitationRow, type OwnedAgentEnrollmentRow } from "../store/enrollment-sql.js";
 import {
@@ -160,7 +167,19 @@ import {
   takeLimitPlusOne,
   type ObjectPage,
   type ParticipantPageRow,
+  countWorkspaceMessagesSql,
+  pageWorkspaceMessagesSql,
 } from "../store/context-queries.js";
+import {
+  INSERT_MESSAGE_REFERENCE_SQL,
+  INSERT_WORKSPACE_MESSAGE_SQL,
+  mapMessageReference,
+  mapWorkspaceMessage,
+  messageReferenceInsertParams,
+  workspaceMessageInsertParams,
+  type MessageReferenceRow,
+  type WorkspaceMessageRow,
+} from "../store/conversation-records.js";
 import {
   countRecallDecisionSetSql,
   countRecallSectionSql,
@@ -211,6 +230,10 @@ function asBufferedWriteConflict(error: unknown): unknown {
     }
   }
   return mapped;
+}
+
+function deviceMirrorIsLocal(): ValidationError {
+  return new ValidationError("Device session mirror is local only", { field: "profile" });
 }
 
 /** Async mirror of `CampfireStore`: identical shape, Promise returns. */
@@ -267,6 +290,8 @@ interface AgentSessionRow {
   started_at: string;
   ended_at: string | null;
   task_id: string | null;
+  /** migrations/0019. Written only by a publication import. */
+  observed_title?: string | null;
 }
 
 interface AgentSessionRuntimeRow {
@@ -535,6 +560,7 @@ function mapAgentSession(row: AgentSessionRow): AgentSession {
     harness: row.harness,
     startedAt: row.started_at,
     endedAt: row.ended_at ?? undefined,
+    ...(row.observed_title == null ? {} : { observedTitle: row.observed_title }),
   };
 }
 
@@ -817,6 +843,10 @@ const CONTRIBUTION_INSERT_SQL = `INSERT INTO contributions (
 
 const APPEND_POSITION_ATTEMPTS = 3;
 
+function instructionRevisionMismatch(): Conflict {
+  return new Conflict("The record changed before this write could commit", { recoveryCode: "revision_mismatch" });
+}
+
 /** Only a lost race on the per-workspace position is retried. Other constraints propagate. */
 function isAppendPositionConflict(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -833,7 +863,10 @@ export async function migrateD1(db: D1Database): Promise<void> {
   // appended after the CREATE TABLE; on an existing one it is added only when the column is missing.
   const present = await db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('enrollment_invitations') WHERE name = 'issue_request_id'").first<{ n: number }>();
   const alter = (present?.n ?? 0) === 0 ? `${ENROLLMENT_ISSUE_REQUEST_COLUMN_SQL};\n` : "";
-  await db.exec(`${CAMPFIRE_D1_SCHEMA_SQL}${alter}${V13_SQL};\n${V14_SQL};\n${V15_SQL};\n${V16_SQL};\n`);
+  // migrations/0019, added the same way.
+  const title = await db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('agent_sessions') WHERE name = 'observed_title'").first<{ n: number }>();
+  const titleAlter = (title?.n ?? 0) === 0 ? `${SESSION_OBSERVED_TITLE_COLUMN_SQL};\n` : "";
+  await db.exec(`${CAMPFIRE_D1_SCHEMA_SQL}${alter}${V13_SQL};\n${V14_SQL};\n${V15_SQL};\n${V16_SQL};\n${V17_SQL};\n${titleAlter}`);
 }
 
 export function createD1Store(db: D1Database): AsyncCampfireStore {
@@ -1045,6 +1078,15 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
         "SELECT * FROM agent_sessions WHERE workspace_id = ? ORDER BY started_at", workspaceId)).map(mapAgentSession);
     },
 
+    // The device mirror is local only. D1 has no external key or folder name.
+    async findAgentSessionByExternalKey() {
+      throw deviceMirrorIsLocal();
+    },
+
+    async updateAgentSessionObservation() {
+      throw deviceMirrorIsLocal();
+    },
+
     async upsertAgentSessionRuntime(report: AgentSessionRuntimeReport) {
       await run(
         `INSERT INTO agent_session_runtime_reports
@@ -1060,7 +1102,7 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
            expires_at = excluded.expires_at,
            exit_code = excluded.exit_code,
            failure_kind = excluded.failure_kind`,
-        report.sessionId, report.workspaceId, report.taskId, report.state, report.origin,
+        report.sessionId, report.workspaceId, report.taskId ?? null, report.state, report.origin,
         report.sequence, report.reportedAt, report.expiresAt ?? null, report.exitCode ?? null,
         report.failureKind ?? null);
     },
@@ -1107,6 +1149,96 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
       return (await all<{ session_id: string }>(
         "SELECT session_id FROM agent_session_shares WHERE workspace_id = ? AND revoked_at IS NULL", workspaceId))
         .map((row) => row.session_id);
+    },
+
+    async getAgentSessionControl(sessionId: string) {
+      const row = await first<AgentSessionControlRow>("SELECT * FROM agent_session_control WHERE session_id = ?", sessionId);
+      return row ? mapControl(row) : undefined;
+    },
+
+    async setAgentSessionControl(control) {
+      // Inside a transaction the guard fails the whole batch when the compare-and-set matched no row.
+      const applied = await claimOne(SET_CONTROL_SQL, ...setControlParams(control));
+      if (!applied) throw instructionRevisionMismatch();
+    },
+
+    async insertAgentSessionInstruction(input) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          // Not part of a buffered transaction: the caller needs the outcome of this one guarded statement.
+          const result = await runNow(INSERT_INSTRUCTION_SQL, ...insertInstructionParams(input));
+          if (result.meta?.changes !== 1) throw instructionRevisionMismatch();
+          break;
+        } catch (error) {
+          if (isInstructionRequestConflict(error)) {
+            throw new Conflict("This requestId was already used for an instruction", {
+              recoveryCode: "instruction_request_exists",
+            });
+          }
+          if (!isInstructionSeqConflict(error) || attempt === APPEND_POSITION_ATTEMPTS - 1) throw error;
+        }
+      }
+      const row = await first<AgentSessionInstructionRow>("SELECT * FROM agent_session_instructions WHERE id = ?", input.id);
+      if (row === undefined) throw instructionRevisionMismatch();
+      return mapInstruction(row);
+    },
+
+    async getAgentSessionInstruction(id: string) {
+      const row = await first<AgentSessionInstructionRow>("SELECT * FROM agent_session_instructions WHERE id = ?", id);
+      return row ? mapInstruction(row) : undefined;
+    },
+
+    async getAgentSessionInstructionByRequest(sessionId: string, senderId: string, requestId: string) {
+      const row = await first<AgentSessionInstructionRow>(
+        "SELECT * FROM agent_session_instructions WHERE session_id = ? AND sender_id = ? AND request_id = ?",
+        sessionId, senderId, requestId);
+      return row ? mapInstruction(row) : undefined;
+    },
+
+    async listAgentSessionInstructions(sessionId: string, afterSeq: number, limit: number) {
+      return (await all<AgentSessionInstructionRow>(
+        "SELECT * FROM agent_session_instructions WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        sessionId, afterSeq, limit)).map(mapInstruction);
+    },
+
+    async listRecentAgentSessionInstructions(sessionId: string, limit: number) {
+      return (await all<AgentSessionInstructionRow>(
+        "SELECT * FROM agent_session_instructions WHERE session_id = ? ORDER BY seq DESC LIMIT ?",
+        sessionId, limit)).map(mapInstruction);
+    },
+
+    async listOpenAgentSessionInstructions(sessionId: string, limit: number) {
+      return (await all<AgentSessionInstructionRow>(SELECT_OPEN_INSTRUCTIONS_SQL, sessionId, limit)).map(mapInstruction);
+    },
+
+    async settleAgentSessionInstructions(settles) {
+      for (const settle of settles) await run(SETTLE_INSTRUCTION_SQL, settle.reason, settle.at, settle.id, settle.from);
+    },
+
+    async redactAgentSessionInstructions(ids: string[], redactedAt: string) {
+      for (const id of ids) await run(REDACT_INSTRUCTION_SQL, redactedAt, id);
+    },
+
+    async decideAgentSessionInstruction(input) {
+      const result =
+        input.decision === "accept"
+          ? await runNow(DECIDE_ACCEPT_SQL, input.now, input.decidedBy, input.acceptedExpiresAt, input.id, input.now)
+          : await runNow(DECIDE_DECLINE_SQL, input.now, input.decidedBy, input.id, input.now);
+      return result.meta?.changes === 1;
+    },
+
+    async expireOpenAgentSessionInstructions(sessionId: string, reason, at: string) {
+      await run(EXPIRE_OPEN_INSTRUCTIONS_SQL, reason, at, sessionId);
+    },
+
+    async redactAllAgentSessionInstructions(sessionId: string, redactedAt: string) {
+      await run(REDACT_ALL_INSTRUCTIONS_SQL, redactedAt, sessionId);
+    },
+
+    async deliverAgentSessionInstructions(ids: string[], now: string) {
+      if (ids.length === 0) return [];
+      const rows = await all<AgentSessionInstructionRow>(deliverInstructionsSql(ids.length), now, ...ids, now);
+      return rows.map(mapInstruction).sort((a, b) => a.seq - b.seq);
     },
 
     async createWorkspace(workspace) {
@@ -1353,6 +1485,51 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
     async listArtifacts(workspaceId) {
       return (await all<ArtifactRow>(
         "SELECT * FROM artifacts WHERE workspace_id = ? ORDER BY created_at, rowid", workspaceId)).map(mapArtifact);
+    },
+
+    // --- workspace conversation ---
+    async createWorkspaceMessage(message) {
+      await run(INSERT_WORKSPACE_MESSAGE_SQL, ...workspaceMessageInsertParams(message));
+    },
+
+    async getWorkspaceMessage(id) {
+      const row = await first<WorkspaceMessageRow>("SELECT * FROM workspace_messages WHERE id = ?", id);
+      return row ? mapWorkspaceMessage(row) : undefined;
+    },
+
+    async getWorkspaceMessageByRequest(workspaceId, authorActorId, requestId) {
+      const row = await first<WorkspaceMessageRow>(
+        "SELECT * FROM workspace_messages WHERE workspace_id = ? AND created_by_actor_id = ? AND request_id = ? LIMIT 1",
+        workspaceId, authorActorId, requestId,
+      );
+      return row ? mapWorkspaceMessage(row) : undefined;
+    },
+
+    async insertWorkspaceMessageReference(reference) {
+      await run(INSERT_MESSAGE_REFERENCE_SQL, ...messageReferenceInsertParams(reference));
+    },
+
+    async listWorkspaceMessageReferences(messageId) {
+      return (await all<MessageReferenceRow>(
+        "SELECT * FROM workspace_message_references WHERE message_id = ? ORDER BY rowid", messageId,
+      )).map(mapMessageReference);
+    },
+
+    async pageWorkspaceMessages(workspaceId, query) {
+      const statement = pageWorkspaceMessagesSql(workspaceId, query);
+      const rows = await all<WorkspaceMessageRow & { entry_rowid: number }>(statement.sql, ...statement.params);
+      // Ascending rows; the extra oldest row (beyond `limit`) proves older rows exist.
+      let olderExist = false;
+      if (rows.length > query.limit) {
+        olderExist = true;
+        rows.shift();
+      }
+      return { items: rows.map(mapWorkspaceMessage), olderExist };
+    },
+
+    async countWorkspaceMessages(workspaceId) {
+      const statement = countWorkspaceMessagesSql(workspaceId);
+      return readCount(await first<{ count: number }>(statement.sql, ...statement.params));
     },
 
     async createContribution(contribution) {

@@ -635,6 +635,8 @@ describe("SWH-001 D4 — read boundary", () => {
       "get_agent_session_watch",
       "get_workspace_attention",
       "get_action_proposal",
+      // Workspace conversation: the Viewer reads messages; it still refuses every write.
+      "list_messages",
     ]);
 
     const before = runtime.store.countObjects("contributions", FIXTURE.workspaces.billing);

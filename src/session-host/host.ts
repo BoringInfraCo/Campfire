@@ -846,6 +846,94 @@ export async function setSessionShare(
   return call.call(deps.core, reader, input);
 }
 
+type HumanCore = SessionHostDeps & { core: CoreClient; readerContext?: SessionActorContext };
+
+function humanReader(deps: HumanCore, what: string): SessionActorContext {
+  assertSessionHostEnabled(depsEnv(deps));
+  const reader = deps.readerContext ?? { actor: { actorId: "human", actorType: "human" as const } };
+  if (reader.actor.actorType === "agent") {
+    throw new ValidationError(`Only a human may ${what}.`, { field: "sessionId" });
+  }
+  return reader;
+}
+
+function upgradeCore(): never {
+  throw new ValidationError("This Campfire Core does not support session instructions. Upgrade Campfire Core.", {
+    field: "sessionId",
+    nextAction: "upgrade_campfire_core",
+  });
+}
+
+/** SES-001 A3. The text goes to Core only; no error raised here includes it. */
+export async function instructSession(
+  input: { workspaceId: string; sessionId: string; requestId: string; text: string; expectedControlVersion?: number },
+  deps: HumanCore,
+) {
+  const reader = humanReader(deps, "send an instruction to a session");
+  const call = deps.core.instructAgentSession;
+  if (call === undefined) upgradeCore();
+  return call.call(deps.core, reader, {
+    workspaceId: assertObjectId(input.workspaceId, "workspaceId"),
+    sessionId: assertObjectId(input.sessionId, "sessionId"),
+    requestId: input.requestId,
+    text: input.text,
+    ...(input.expectedControlVersion === undefined ? {} : { expectedControlVersion: input.expectedControlVersion }),
+  });
+}
+
+export async function decideSessionInstruction(
+  input: { workspaceId: string; sessionId: string; instructionId: string; decision: "accept" | "decline" },
+  deps: HumanCore,
+) {
+  const reader = humanReader(deps, "decide on a session instruction");
+  const call = deps.core.decideAgentSessionInstruction;
+  if (call === undefined) upgradeCore();
+  return call.call(deps.core, reader, {
+    workspaceId: assertObjectId(input.workspaceId, "workspaceId"),
+    sessionId: assertObjectId(input.sessionId, "sessionId"),
+    instructionId: assertObjectId(input.instructionId, "instructionId"),
+    decision: input.decision,
+  });
+}
+
+export async function changeSessionControl(
+  input: { workspaceId: string; sessionId: string; controllerHumanId?: string; expectedVersion?: number },
+  deps: HumanCore,
+) {
+  const reader = humanReader(deps, "change control of a session");
+  const base = {
+    workspaceId: assertObjectId(input.workspaceId, "workspaceId"),
+    sessionId: assertObjectId(input.sessionId, "sessionId"),
+  };
+  if (input.controllerHumanId === undefined) {
+    const revoke = deps.core.revokeAgentSessionControl;
+    if (revoke === undefined) upgradeCore();
+    return revoke.call(deps.core, reader, base);
+  }
+  const grant = deps.core.grantAgentSessionControl;
+  if (grant === undefined) upgradeCore();
+  return grant.call(deps.core, reader, {
+    ...base,
+    controllerHumanId: assertObjectId(input.controllerHumanId, "controllerHumanId"),
+    ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+  });
+}
+
+export async function listSessionInstructions(
+  input: { workspaceId: string; sessionId: string; afterSeq?: number; limit?: number },
+  deps: HumanCore,
+) {
+  const reader = humanReader(deps, "read session instructions");
+  const call = deps.core.listAgentSessionInstructions;
+  if (call === undefined) upgradeCore();
+  return call.call(deps.core, reader, {
+    workspaceId: assertObjectId(input.workspaceId, "workspaceId"),
+    sessionId: assertObjectId(input.sessionId, "sessionId"),
+    ...(input.afterSeq === undefined ? {} : { afterSeq: input.afterSeq }),
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+  });
+}
+
 export async function listSessions(
   workspaceId: string,
   deps: SessionHostDeps & { core: CoreClient; readerContext?: SessionActorContext },

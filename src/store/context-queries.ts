@@ -7,7 +7,7 @@
  */
 import { ValidationError } from "../domain/errors.js";
 import { MAX_PAGE_SIZE, MAX_RECORD_HISTORY_PAGE_SIZE, type HistoryObjectType } from "../domain/context-policy.js";
-import type { ActorType, Contribution, DecisionStatus, FindingCurrentness, ParticipantRole, TaskStatus } from "../domain/types.js";
+import type { ActorType, Contribution, DecisionStatus, FindingCurrentness, ParticipantRole, TaskStatus, WorkspaceMessage } from "../domain/types.js";
 
 export const DECISION_RANK_SQL = "CASE status WHEN 'accepted' THEN 0 WHEN 'proposed' THEN 1 ELSE 2 END";
 export const TASK_RANK_SQL = "CASE status WHEN 'blocked' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'open' THEN 2 ELSE 3 END";
@@ -514,6 +514,59 @@ export function pageRecordHistorySql(workspaceId: string, query: RecordHistoryQu
   return {
     sql: `SELECT * FROM contributions WHERE ${where.join(" AND ")} ORDER BY append_position DESC LIMIT ?`,
     params,
+  };
+}
+
+export interface WorkspaceMessagePageQuery {
+  limit: number;
+  /**
+   * Exclusive older-than anchor: the anchor message's created_at and id. Omit
+   * for the newest page. The store resolves the anchor's rowid itself, so an
+   * (created_at, rowid) keyset stays exact even when timestamps tie.
+   */
+  before?: { createdAt: string; id: string };
+}
+
+export interface WorkspaceMessagePage {
+  /** Ascending created_at, newest page of the workspace. */
+  items: WorkspaceMessage[];
+  /** Rows strictly older than this page exist; continue with the page's oldest id as `before`. */
+  olderExist: boolean;
+}
+
+/**
+ * Workspace conversation pages, SQLite and D1 unchanged. The inner select takes
+ * the newest `limit + 1` rows descending (one extra row proves `olderExist`),
+ * and the outer select reverses them into reading order. The service drops the
+ * extra oldest row.
+ */
+export function pageWorkspaceMessagesSql(workspaceId: string, query: WorkspaceMessagePageQuery): SqlStatement {
+  const limit = assertPageLimit(query.limit);
+  const params: unknown[] = [workspaceId];
+  let where = "workspace_id = ?";
+  if (query.before !== undefined) {
+    where += ` AND (created_at < ? OR (created_at = ? AND workspace_messages.rowid < (
+      SELECT rowid FROM workspace_messages WHERE id = ?
+    )))`;
+    params.push(query.before.createdAt, query.before.createdAt, query.before.id);
+  }
+  params.push(limit + 1);
+  return {
+    sql: `SELECT * FROM (
+      SELECT workspace_messages.rowid AS entry_rowid, workspace_messages.*
+      FROM workspace_messages
+      WHERE ${where}
+      ORDER BY created_at DESC, workspace_messages.rowid DESC
+      LIMIT ?
+    ) AS recent_messages ORDER BY created_at ASC, entry_rowid ASC`,
+    params,
+  };
+}
+
+export function countWorkspaceMessagesSql(workspaceId: string): SqlStatement {
+  return {
+    sql: "SELECT COUNT(*) AS count FROM workspace_messages WHERE workspace_id = ?",
+    params: [workspaceId],
   };
 }
 
