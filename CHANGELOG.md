@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.37.0
+
+- Bare `campfire` now opens with the Campfire mark, a first-run welcome, and a short overview of your workspace, service, and recorded agents. The terminal console opens only with `campfire --classic` or `campfire --opentui`; `campfire start` is still how the local service starts.
+- `campfire setup --apply --harness codex|claude-code|opencode` records you, connects only that agent, and starts Campfire in the background. It can be run again.
+- Development gates hardened with no behavior change: the public snapshot export now fails CI on private-path regressions, the MCP tool surface is characterized by a dynamic every-tool test (48 tools, unchanged), sync/D1 service parity is enumerated mechanically, and the action/session/lifecycle state machines carry property tests. A stale experimental-lint suppression pattern was removed.
+- The hosted Worker can page an on-call person through a Hark webhook when `HARK_PAGING_WEBHOOK_URL` is set as a secret. Off by default; it adds a `SELECT 1` health check to the existing five-minute trigger when on. Agent setup instructions are served at `https://boringinfra.company/campfire/setup.md`, with `/campfire/llms.txt`. Both need a Worker deploy; this release does not deploy the Worker and applies no migration, so the production hosted service is unchanged.
+- NOT OBSERVED: a human navigation test of the welcome/overview, the two-person/two-computer continuation run, production concurrency, and a real `/update` install. Homebrew and Nix stay on the published v1.36.0 archives until the v1.37.0 checksums exist.
+
 ## 1.36.0
 
 - A local-only workspace can be created beside a published read-only backup. It is stored in a second database next to that backup. The backup is not rewritten, and nothing is copied out of it. When the hosted account belongs to one team, `create-workspace` uses that team without a flag.

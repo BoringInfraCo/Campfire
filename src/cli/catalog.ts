@@ -15,7 +15,7 @@ export const CLI_COMMAND_NAMES = [
   "connect",
   "doctor",
   "handoff",
-  "up",
+  "start",
   "update",
   "status",
   "agents",
@@ -232,6 +232,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "campfire setup [--output auto|human|json]",
     { ...READ, workspaceScoped: false, notes: [
       "Agent-readable setup contract. Creates no state and prints no credential.",
+      "With --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>] it sets up that one harness and can be run again.",
       "Human credential: operator CLI / administration.",
       "Agent credential: exactly one harness process (CAMPFIRE_TOKEN).",
       "Handoff: no credential.",
@@ -242,7 +243,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "start",
     "Scripted alternative to the interactive first run: one human, one agent they own, one workspace, and one goal.",
     "campfire onboard --human-name <name> --agent-name <name> --harness <name> --workspace-name <name> --goal <title> [--output auto|human|json]",
-    { ...WRITE, workspaceScoped: false, credentials: true, related: ["up", "connect"], notes: [
+    { ...WRITE, workspaceScoped: false, credentials: true, related: ["start", "connect"], notes: [
       "Scripted alternative to the interactive first run: one human, one agent they own, one workspace, and one goal.",
       "Does not start the server or register an agent session.",
       "Credential-bearing: without --json or --output json this always renders",
@@ -259,7 +260,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "start",
     "Write the Campfire MCP connection block for one installed harness.",
     "campfire connect --harness codex|claude-code|opencode [--config <path>] [--url <url>] [--token <agent-token>] [--workspace <id>] [--mcp-command <path>] [--output auto|human|json]",
-    { ...WRITE, workspaceScoped: false, related: ["up", "doctor"], notes: [
+    { ...WRITE, workspaceScoped: false, related: ["start", "doctor"], notes: [
       "Writes only that harness's Campfire MCP block. Unrelated settings stay in place.",
       "After onboard, --token / --config / --workspace can come from the local profile.",
       "The agent token is stored in the config file and is not printed.",
@@ -289,14 +290,15 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
       "Fails when doctor is not ready; use the printed next command.",
     ] },
   ),
-  up: spec(
-    "up",
-    "admin",
+  start: spec(
+    "start",
+    "start",
     "Keep the local API listening without the terminal shell.",
-    "campfire up [--no-connect] [--no-open] [--host <host>] [--port 9414] [--viewer-port 9415] [--harness <name>] [--config <path>] [--mcp-command <path>] [--theme <name>] [--output auto|human|json]",
+    "campfire start [--no-connect] [--no-open] [--host <host>] [--port 9414] [--viewer-port 9415] [--harness <name>] [--config <path>] [--mcp-command <path>] [--theme <name>] [--output auto|human|json]",
     { ...WRITE, workspaceScoped: false, related: ["status", "connect"], notes: [
-      "Interactive campfire already starts this listener and opens the terminal shell.",
-      "This command is the headless listener an agent session starts when nothing is listening.",
+      "The canonical command is campfire start. campfire up is an alias.",
+      "Bare campfire records the human once and then prints the overview. This command is the listener.",
+      "An agent session starts this listener when nothing is listening.",
       "It prepares a Campfire MCP config for each detected Codex or OpenCode unless --no-connect is set.",
       "It opens the loopback Viewer unless --no-open is set. It does not import past sessions.",
       "Session registration stays an explicit agent step.",
@@ -307,7 +309,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "start",
     "Review and install a newer published stable Campfire release.",
     "campfire update [--check] [--output auto|human|json]",
-    { ...WRITE, workspaceScoped: false, related: ["up"], notes: [
+    { ...WRITE, workspaceScoped: false, related: ["start"], notes: [
       "The canonical command is campfire update. campfire /update is an alias.",
       "In the dashboard, /update then Return reviews the same update. Other / text still filters.",
       "campfire update --check is read-only. A noninteractive campfire update does not prompt or install.",
@@ -812,11 +814,11 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "admin",
     "Start the desktop intent bridge (bounded local writes) - loopback only, actor-bound to the operator human.",
     "campfire intent [--host 127.0.0.1] [--port 9416] [--url <https-endpoint>] [--token <token>] [--output auto|human|json]",
-    { ...WRITE, workspaceScoped: false, related: ["up", "view"], notes: [
+    { ...WRITE, workspaceScoped: false, related: ["start", "view"], notes: [
       "Separate, explicitly started desktop write channel. The read-only Viewer on 9415 stays the visual channel; this bridge (default 9416) accepts typed intents only.",
       "Loopback only with no --allow-remote escape hatch: the bridge forwards the operator's write authority to the local service or a hosted profile, and the desktop app itself holds no token.",
       "Accepts a bounded allowlist of dispatch methods: task status update and create, decision propose/accept/retire, finding record, invitation create. Everything else is refused before dispatch.",
-      "Uses the same profile and credential resolution as campfire up. With a hosted profile it relays the same narrow allowlist through the hosted API using the operator's human credential.",
+      "Uses the same profile and credential resolution as campfire start. With a hosted profile it relays the same narrow allowlist through the hosted API using the operator's human credential.",
       "Supports local writes only through the ordinary publication gates; writes stay blocked while publication freezes the local database.",
       "The bridge is not registered with campfire update's service owner: update reports restart required rather than stopping a channel it did not start.",
     ] },
@@ -828,7 +830,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "campfire mcp [--actor <id>] [--type human|agent] [--session <id>] [--harness <name>] [--db <path>] [--token <token>] [--with-playbook]",
     { ...READ, workspaceScoped: false, outputModes: PROTOCOL, protocol: true, notes: [
       "Speaks MCP JSON-RPC on stdio. No result document.",
-      "On a loopback CAMPFIRE_URL, starts campfire up when nothing is listening.",
+      "On a loopback CAMPFIRE_URL, starts campfire start when nothing is listening.",
       "Does not open the database, read the operator credential, or register a session.",
       "get_playbook is registered only with --with-playbook or CAMPFIRE_PLAYBOOK=1; the default MCP tool list is unchanged.",
     ] },
@@ -961,11 +963,12 @@ const GLOBAL_NOTES = [
   "view binds loopback only (127.0.0.1, ::1, localhost); non-loopback --host",
   "requires --allow-remote. The browser never receives a token.",
   "",
-  "campfire with no args records the human once. An interactive terminal opens",
-  "the shell, starts the local API, and prepares a Campfire MCP config for each",
-  "detected Codex or OpenCode. Scripts still get status or JSON. It does not ask",
-  "for agents, workspaces, or goals. campfire up keeps that API listening without",
-  "the shell; an agent session starts it when nothing is listening. It does not",
+  "campfire with no args records the human once. An interactive terminal shows",
+  "detected Codex or OpenCode installs and prepares a Campfire MCP config for each",
+  "one it can write. Later runs print the workspace, whether the service answered,",
+  "and the recorded agents. Scripts still get status or JSON. It does not ask",
+  "for agents, workspaces, or goals. campfire start keeps the local API listening;",
+  "an agent session starts it when nothing is listening. It does not",
   "import past sessions. The agent reads",
   "the workspace before it builds. Session registration stays explicit. Joining",
   "existing work instead uses campfire join --invitation-file <private-file>",
@@ -1005,7 +1008,7 @@ const COMMON_JOBS = [
   "show",
   "connect",
   "join",
-  "up",
+  "start",
   "update",
   "doctor",
   "publish",
@@ -1024,7 +1027,7 @@ export function formatUsage(): string {
     "Campfire",
     "",
     "Start here:",
-    jobLine("campfire", "Open Campfire in this terminal"),
+    jobLine("campfire", "Welcome on first run, then the workspace overview"),
     "",
     "Common jobs:",
   ];
@@ -1063,8 +1066,8 @@ export function formatFullUsage(): string {
     "Campfire",
     "",
     "Usage:",
-    "  campfire [--human-name <name>]  Open the read-only console in an interactive terminal; scripts still get status or JSON",
-    "  campfire [--classic]            The console is OpenTUI where supported; --classic or CAMPFIRE_TUI=classic keeps the classic dashboard",
+    "  campfire [--human-name <name>]  First run records you and shows detected harnesses; later runs print the overview. Scripts still get status or JSON",
+    "  campfire --classic|--opentui    Open the terminal console. --classic or CAMPFIRE_TUI=classic keeps the classic dashboard",
     "  campfire <command> --help       Usage for one command",
     "  campfire help --all             Every command",
     "",
@@ -1095,7 +1098,7 @@ function optionLines(entry: CliCommandSpec): string[] {
 function groupLines(group: CliGroup): string[] {
   const lines: string[] = [`${GROUP_TITLES[group]}:`];
   if (group === "start") {
-    lines.push("  campfire                        Open the read-only console in an interactive terminal; scripts still get status or JSON");
+    lines.push("  campfire                        First run records you; later runs print the workspace overview. Scripts still get status or JSON");
   }
   for (const name of discoverableCommandNames()) {
     const entry = CLI_CATALOG[name];
@@ -1154,6 +1157,7 @@ export function commandSpecForArgs(name: CliCommand, flags: Record<string, strin
     const consent = flags.accept === true || flags.decline === true;
     return { ...base, group: "start", mutates: consent, usage: "campfire join --invitation-link <link> [--accept --human-name <name> --harness codex|opencode | --decline] [--config <path>] [--codex-config <path>] [--opencode-config <path>] [--allow-loopback]", description: consent ? "Accept or decline a private invitation link." : "Preview a private invitation link before accepting or declining.", outputModes: DUAL, alwaysJson: false, credentials: false };
   }
+  if (name === "setup" && flags.apply === true) return { ...base, mutates: true, usage: "campfire setup --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>] [--output auto|human|json]", description: "Set up one harness for its owner. Safe to run again.", outputModes: DUAL, alwaysJson: false, credentials: false };
   if (name === "connect" && flags.enroll === true) return { ...base, mutates: true, usage: "campfire connect --harness codex|opencode --enroll", description: "Enroll an additional recipient-owned harness and connect it." };
   return base;
 }
@@ -1162,4 +1166,5 @@ CLI_CATALOG.join = { ...CLI_CATALOG.join, variants: [
   { selector: "--invitation-link", usage: "campfire join --invitation-link <link> [--accept --human-name <name> --harness codex|opencode | --decline] [--config <path>] [--codex-config <path>] [--opencode-config <path>] [--allow-loopback]", mutates: true, outputModes: DUAL },
   { selector: "--invitation-file", usage: "campfire join --invitation-file <private-file> --human-name <name> --harness codex|opencode [--harness codex|opencode] [--config <path>] [--codex-config <path>] [--opencode-config <path>] [--allow-loopback]", mutates: true, outputModes: DUAL },
 ] };
+CLI_CATALOG.setup = { ...CLI_CATALOG.setup, variants: [{ selector: "--apply", usage: "campfire setup --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>]", mutates: true, outputModes: DUAL }] };
 CLI_CATALOG.connect = { ...CLI_CATALOG.connect, variants: [{ selector: "--enroll", usage: "campfire connect --harness codex|opencode --enroll", mutates: true, outputModes: DUAL }] };

@@ -86,6 +86,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   const [command, ...rest] = positionals;
   if (command === "/update") return { command: "update", positionals: rest, flags, occurrences };
+  if (command === "up") return { command: "start", positionals: rest, flags, occurrences };
   return { command, positionals: rest, flags, occurrences };
 }
 

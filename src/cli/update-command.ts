@@ -320,7 +320,7 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
     } catch {
       restorePreviousInstall(layout.prefix);
       throw new ValidationError(
-        "The new Campfire did not start. The previous version was restored. Start it again with: campfire up",
+        "The new Campfire did not start. The previous version was restored. Start it again with: campfire start",
         { field: "update" },
       );
     }
@@ -337,7 +337,7 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
       child.kill();
       restorePreviousInstall(layout.prefix);
       throw new ValidationError(
-        "The new Campfire did not pass its health check. The previous version was restored. Start it again with: campfire up",
+        "The new Campfire did not pass its health check. The previous version was restored. Start it again with: campfire start",
         { field: "update" },
       );
     }

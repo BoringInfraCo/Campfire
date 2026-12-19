@@ -96,6 +96,7 @@ env["CAMPFIRE_DATA_DIR"] = cfg["configDir"]
 env["CAMPFIRE_TUI"] = "classic"
 env.pop("CAMPFIRE_URL", None)
 env.pop("CAMPFIRE_TOKEN", None)
+env.pop("CAMPFIRE_NONINTERACTIVE", None)
 proc = subprocess.Popen(
     cfg["argv"],
     stdin=slave,
@@ -210,6 +211,7 @@ function runDashboard(db: string, configDir: string, rows: number, cols: number,
   const argv = [
     join(ROOT, "node_modules/.bin/tsx"),
     join(ROOT, "src/cli/index.ts"),
+    "--classic",
     "--no-connect",
     "--port",
     "0",

@@ -45,7 +45,7 @@ const A9_UP_JSON =
 
 /** Baseline packet `docs/evidence/onb-001/machine/C5-return-no-workspace-status-json.stdout.txt`. */
 const C5_STATUS_JSON =
-  '{"version":1,"kind":"workspace_status","state":"awaiting_workspace","human":{"id":"hum_[id]","name":"Ada"},"next":[{"command":"campfire","when":"Open Campfire so an agent can connect"},{"command":"campfire --help","when":"See the command list"}]}';
+  '{"version":1,"kind":"workspace_status","state":"awaiting_workspace","human":{"id":"hum_[id]","name":"Ada"},"next":[{"command":"campfire start","when":"Start the local service so an agent can connect"},{"command":"campfire --help","when":"See the command list"}]}';
 
 function maskDynamic(text: string): string {
   return text
@@ -220,7 +220,7 @@ describe("ONB-001 returning local status", () => {
       [
         "  You        Ada",
         "  No workspace yet.",
-        "  Next: Run campfire to reopen Campfire and prepare your harness's tools.",
+        "  Next: Run campfire start to start the local service and prepare your harness's tools.",
         "        Then, in that session, describe the work you want to do;",
         "        your agent can create a Campfire workspace and goal with you.",
         "  Past sessions are not imported.",
@@ -251,7 +251,7 @@ describe("ONB-001 returning local status", () => {
         "  Goal       Ship the billing migration safely",
         "  Agents     Codex (codex)",
         "  Next: campfire status    read your current authorized work",
-        "        campfire           open Campfire and prepare your harness's tools",
+        "        campfire start     start the local service",
         "  Saved local profile — not live service or agent status.",
       ].join("\n"),
     );
@@ -267,7 +267,7 @@ describe("ONB-001 awaiting-workspace projection", () => {
       state: "awaiting_workspace",
       human: { id: "hum_1", name: "Ada" },
       next: [
-        { command: "campfire", when: "Open Campfire so an agent can connect" },
+        { command: "campfire start", when: "Start the local service so an agent can connect" },
         { command: "campfire --help", when: "See the command list" },
       ],
     });
@@ -280,7 +280,7 @@ describe("ONB-001 awaiting-workspace projection", () => {
         "You        Ada",
         "No workspace yet.",
         "Past sessions are not imported.",
-        "campfire   Open Campfire so an agent can connect",
+        "campfire start  Start the local service so an agent can connect",
         "campfire --help  See the command list",
         "  Next: After your agent has the Campfire tools loaded, describe the work",
         "        you want to do; your agent can create a Campfire workspace and goal with you.",
@@ -405,7 +405,7 @@ describe("ONB-001 remote up receipt", () => {
     });
     expect(nothing).toContain("  Harness    No enrolled harness config prepared");
     expect(nothing).toContain(
-      "  Next: Install Codex or OpenCode, then run campfire up to prepare its Campfire tools.",
+      "  Next: Install Codex or OpenCode, then run campfire start to prepare its Campfire tools.",
     );
     expect(nothing).toContain("  The Viewer is read-only; an agent registers its own session before contributing.");
     expectClean(nothing);
@@ -421,7 +421,7 @@ describe("ONB-001 remote up receipt", () => {
     });
     expect(skipped).toContain("  Harness    Connection setup skipped (--no-connect)");
     expect(skipped).toContain(
-      "  Next: Run campfire up without --no-connect to prepare your enrolled harness's Campfire tools.",
+      "  Next: Run campfire start without --no-connect to prepare your enrolled harness's Campfire tools.",
     );
     expectClean(skipped);
   });
@@ -583,7 +583,7 @@ describe("ONB-001 CLI receipts", () => {
           "You        Ada",
           "No workspace yet.",
           "Past sessions are not imported.",
-          "campfire   Open Campfire so an agent can connect",
+          "campfire start  Start the local service so an agent can connect",
           "campfire --help  See the command list",
           "  Next: After your agent has the Campfire tools loaded, describe the work",
           "        you want to do; your agent can create a Campfire workspace and goal with you.",
@@ -618,7 +618,7 @@ describe("ONB-001 CLI receipts", () => {
       expect(await runCliEntry(["--db", dbPath])).toBe(0);
       const text = output.join("\n");
       expect(text).toContain("  No workspace yet.");
-      expect(text).toContain("  Next: Run campfire to reopen Campfire and prepare your harness's tools.");
+      expect(text).toContain("  Next: Run campfire start to start the local service and prepare your harness's tools.");
       expect(text).toContain("  Past sessions are not imported.");
       expectClean(text);
     } finally {
@@ -836,7 +836,7 @@ describe("ONB-001 CLI receipts", () => {
         state: "awaiting_workspace",
         human: { id: expect.stringMatching(/^hum_[0-9a-f]+$/), name: "Ada" },
         next: [
-          { command: "campfire", when: "Open Campfire so an agent can connect" },
+          { command: "campfire start", when: "Start the local service so an agent can connect" },
           { command: "campfire --help", when: "See the command list" },
         ],
       });

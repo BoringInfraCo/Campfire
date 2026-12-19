@@ -123,7 +123,7 @@ describe("first-run human", () => {
       const text = stdout.join("\n");
       expect(text).toContain("Ada");
       expect(text).toContain("No workspace yet.");
-      expect(text).toContain("Run campfire to reopen Campfire and prepare your harness's tools.");
+      expect(text).toContain("Run campfire start to start the local service and prepare your harness's tools.");
       expect(text).toContain("Past sessions are not imported.");
       expect(text).not.toMatch(/cft_/);
       expect(text).not.toContain(credentials!.humanToken);
@@ -133,7 +133,7 @@ describe("first-run human", () => {
   });
 });
 
-describe("campfire up harness connection", () => {
+describe("campfire start harness connection", () => {
   it("creates one owned agent per installed harness and does not duplicate them", () => {
     const root = mkdtempSync(join(tmpdir(), "campfire-listen-"));
     const dbPath = join(root, "campfire.db");

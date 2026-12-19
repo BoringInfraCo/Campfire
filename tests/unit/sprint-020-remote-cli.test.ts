@@ -168,7 +168,7 @@ describe("Sprint 020 remote recipient CLI", () => {
     };
     writeFileSync(path, JSON.stringify(existing));
     expect(await runCliEntry(["up", "--harness", "opencode", "--config", path, "--no-open"])).toBe(1);
-    expect(errors.join("\n")).toContain("campfire up --no-connect");
+    expect(errors.join("\n")).toContain("campfire start --no-connect");
     expect(errors.join("\n")).not.toContain(profile.humanToken);
     expect(errors.join("\n")).not.toContain(profile.agents[1]!.token);
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify(existing));

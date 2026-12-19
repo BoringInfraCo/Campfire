@@ -41,7 +41,7 @@ describe("Sprint 018 session entry", () => {
     expect(spawnUp).not.toHaveBeenCalled();
   });
 
-  it("starts one detached campfire up and keeps the agent token out of that process", async () => {
+  it("starts one detached campfire start and keeps the agent token out of that process", async () => {
     const dir = mkdtempSync(join(tmpdir(), "campfire-018-"));
     dirs.push(dir);
     let up = false;
@@ -52,7 +52,7 @@ describe("Sprint 018 session entry", () => {
         "--import",
         "tsx",
         CLI,
-        "up",
+        "start",
         "--no-open",
         "--no-connect",
         "--host",
@@ -102,7 +102,7 @@ describe("Sprint 018 session entry", () => {
     });
     expect(result.ready).toBe(false);
     if (!result.ready) {
-      expect(result.message).not.toContain("Run campfire up");
+      expect(result.message).not.toContain("Run campfire start");
       expect(result.details.nextAction).toBe("check_campfire_url");
     }
     expect(spawnUp).not.toHaveBeenCalled();
@@ -140,7 +140,7 @@ describe("Sprint 018 session entry", () => {
     expect(result.ready).toBe(false);
     if (!result.ready) {
       expect(result.message).toContain("Run campfire.");
-      expect(result.details.nextAction).toBe("campfire up");
+      expect(result.details.nextAction).toBe("campfire start");
       expect(result.message).not.toContain("cft_");
     }
   });
@@ -181,7 +181,7 @@ describe("Sprint 018 session entry", () => {
       async () => ({
         ready: false,
         message: "Unable to reach Campfire at http://127.0.0.1:9. Run campfire.",
-        details: { field: "CAMPFIRE_URL", nextAction: "campfire up", url: "http://127.0.0.1:9" },
+        details: { field: "CAMPFIRE_URL", nextAction: "campfire start", url: "http://127.0.0.1:9" },
       }),
     );
     expect(result.kind).toBe("unavailable");

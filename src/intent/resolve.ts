@@ -1,6 +1,6 @@
 /**
  * One operator call closure for the intent bridge, with the same config and
- * credential resolution `campfire up` uses (src/cli/index.ts cmdUp), factored
+ * credential resolution `campfire start` uses (src/cli/index.ts cmdUp), factored
  * so the desktop channel is process-closure-bound exactly like the Viewer
  * read channel without duplicating profile logic.
  *
@@ -11,10 +11,10 @@
  * Hosted profile: `campfireHttpCall` relays with the operator's own stored
  * HUMAN credential; the bridge still binds loopback so the desktop app
  * remains token-free — the credential lives only in this process, like the
- * remote `campfire up` Viewer.
+ * remote `campfire start` Viewer.
  *
  * This module never inspects the database itself beyond the service/store
- * facade runtime resolution that `campfire up` already performs, and it
+ * facade runtime resolution that `campfire start` already performs, and it
  * writes nothing: it only builds the pre-authorized closure.
  */
 import { mkdirSync } from "node:fs";

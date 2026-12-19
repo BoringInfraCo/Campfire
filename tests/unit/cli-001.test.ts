@@ -206,7 +206,7 @@ describe("output selection", () => {
       expect(autoCode).toBe(0);
       expect(stdout()).not.toMatch(/cft_/);
       expect(stdout()).toContain("Next: campfire");
-      expect(stdout()).not.toContain("campfire up");
+      expect(stdout()).not.toContain("campfire start");
 
       // Explicit JSON still emits the one-time receipt.
       logs = [];
@@ -235,7 +235,7 @@ describe("output selection", () => {
       expect(envCode).toBe(0);
       expect(stdout()).not.toMatch(/cft_/);
       expect(stdout()).toContain("Next: campfire");
-      expect(stdout()).not.toContain("campfire up");
+      expect(stdout()).not.toContain("campfire start");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -755,6 +755,9 @@ describe("command semantics", () => {
         expect(formatUsage()).not.toContain("Administration:");
       }
     }
+    expect(parseArgs(["up", "--no-open"]).command).toBe("start");
+    expect(parseArgs(["start", "--no-open"]).command).toBe("start");
+    expect(commandSpec("start").group).toBe("start");
     // Only onboard can carry a one-time credential in a successful result.
     expect(commandSpec("onboard").credentials).toBe(true);
     for (const name of CLI_COMMAND_NAMES) {

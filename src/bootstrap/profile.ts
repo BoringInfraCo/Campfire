@@ -632,7 +632,7 @@ export function rememberOwnedLocalAgent(
 
 /**
  * Keep the credential of an agent the device mirror enrolled, so a later
- * `campfire up` or `campfire connect` can use that same agent. Writes nothing
+ * `campfire start` or `campfire connect` can use that same agent. Writes nothing
  * unless the active local profile belongs to the owning human, and never
  * replaces a credential already saved for the harness.
  */

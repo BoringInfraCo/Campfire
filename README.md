@@ -10,6 +10,17 @@ This is Campfire's public release mirror. Development happens in a private canon
 
 Git is excellent at recording changes to code. Agent-native development also depends on why work changed: the goal, alternatives, findings, failures, decisions, evidence, produced artifacts, and verification. Campfire is evolving to preserve that richer record as structured, authorized work state. Each public snapshot includes a concise [release context](RELEASE_CONTEXT.md), without private transcripts or internal workspace data.
 
+## Set up with your agent
+
+Tell your coding agent:
+
+```text
+Set up Campfire for me: read and follow https://boringinfra.company/campfire/setup.md
+```
+
+It installs Campfire and connects itself (Codex, Claude Code or OpenCode). You
+give it your name, then restart the agent and approve Campfire's tools.
+
 ## Install
 
 The curl and Homebrew installs require Node.js 22 or newer. Nix provides Node.js 22.
@@ -48,7 +59,7 @@ After the release and Worker deployment, install from the versioned URL or the
 latest published release:
 
 ```bash
-curl -fsSL https://boringinfra.company/campfire/v1.36.0/install.sh | sh -s -- --version 1.36.0
+curl -fsSL https://boringinfra.company/campfire/v1.37.0/install.sh | sh -s -- --version 1.37.0
 curl -fsSL https://boringinfra.company/campfire/install.sh | sh
 ```
 

@@ -135,7 +135,7 @@ describe("campfire onboard", () => {
       expect(agentToken).toBeDefined();
       expect(text).not.toMatch(/cft_/);
       expect(text).toContain("Next: campfire");
-      expect(text).not.toContain("campfire up");
+      expect(text).not.toContain("campfire start");
       expect(runtime.service.resolveToken(humanToken)).toEqual({ actorId: human!.id, actorType: "human" });
       expect(runtime.service.resolveToken(agentToken!)).toEqual({ actorId: agents[0]!.id, actorType: "agent" });
       const stored = JSON.stringify({
@@ -179,7 +179,7 @@ describe("campfire onboard", () => {
     expect(receipt.goal).toMatchObject({ title: GOAL, status: "active" });
     expect(receipt.human.token).toMatch(/^cft_/);
     expect(receipt.agent.token).toMatch(/^cft_/);
-    expect(receipt.next.up).toBe("campfire up");
+    expect(receipt.next.up).toBe("campfire start");
     expect(receipt.next.serve).toBe(`CAMPFIRE_DB=${dbPath} campfire serve`);
     expect(receipt.next.harness.env).toEqual(["CAMPFIRE_URL", "CAMPFIRE_TOKEN", "CAMPFIRE_HARNESS"]);
     expect(receipt.next.harness.workspaceId).toBe(receipt.workspace.id);

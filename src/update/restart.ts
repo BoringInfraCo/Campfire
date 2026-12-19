@@ -30,7 +30,7 @@ export function restartPlan(input: {
   if (input.listener === "other-version") {
     return {
       action: "restart-required",
-      lines: [`restart required`, `campfire up`, `The running service stays on its current process until that command reports the new version.${remote}`],
+      lines: [`restart required`, `campfire start`, `The running service stays on its current process until that command reports the new version.${remote}`],
     };
   }
   if (input.listener === "same-version") {

@@ -1,7 +1,7 @@
 /**
  * In-process serve + view.
  *
- * `campfire up` owns both listeners for this CLI session. Sprint 018 may
+ * `campfire start` owns both listeners for this CLI session. Sprint 018 may
  * start this same command detached when a loopback harness session finds
  * nothing listening. This function does not install a machine daemon.
  * Tokens stay in this process; the Viewer browser never receives one.

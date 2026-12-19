@@ -345,7 +345,7 @@ describe("UPD-001 install and restart", () => {
     });
     expect(external.action).toBe("restart-required");
     expect(external.lines).toContain("restart required");
-    expect(external.lines).toContain("campfire up");
+    expect(external.lines).toContain("campfire start");
     expect(restartPlan({
       channel: "brew",
       replaced: false,
@@ -449,7 +449,7 @@ describe("UPD-001 command", () => {
     expect(readFileSync(join(prefix, "bin", "campfire"), "utf8")).toBe("new-bin");
     const text = logs.join("\n");
     expect(text).toContain("restart required");
-    expect(text).toContain("campfire up");
+    expect(text).toContain("campfire start");
 
     logs.length = 0;
     await runUpdateCommand(parseArgs(["update"]), {

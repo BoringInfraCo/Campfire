@@ -84,7 +84,7 @@ describe("operator profile", () => {
     const status = formatStatus(profile!);
     expect(status).toContain(SAMPLE.workspaceName);
     expect(status).toContain(SAMPLE.goalTitle);
-    expect(status).toContain("open Campfire and prepare your harness's tools");
+    expect(status).toContain("start the local service");
     expect(status).not.toContain(SAMPLE.humanToken);
     expect(status).not.toContain(SAMPLE.agentToken);
     expect(status).not.toMatch(/cft_/);

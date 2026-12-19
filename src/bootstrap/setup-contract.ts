@@ -54,7 +54,7 @@ export interface SetupContract {
     invitation: "campfire invite-teammate <workspaceId>";
     join: "campfire join --invitation-link <link> [--accept|--decline]";
     additionalAgent: "campfire connect --harness codex|opencode --enroll";
-    remoteStartup: "campfire up";
+    remoteStartup: "campfire start";
     sessionsAutomatic: false;
   };
   reloadRequired: true;
@@ -93,7 +93,7 @@ export function setupContract(options?: {
       invitation: "campfire invite-teammate <workspaceId>",
       join: "campfire join --invitation-link <link> [--accept|--decline]",
       additionalAgent: "campfire connect --harness codex|opencode --enroll",
-      remoteStartup: "campfire up", sessionsAutomatic: false,
+      remoteStartup: "campfire start", sessionsAutomatic: false,
     },
     reloadRequired: true,
     approvalMayBeRequired: true,

@@ -24,7 +24,8 @@ import {
   type SupportedHarness,
 } from "../bootstrap/connect.js";
 import { beginHuman, connectInstalledHarnesses } from "../bootstrap/listen.js";
-import { openLocalListener } from "../bootstrap/listener-attach.js";
+import { formatAgentSetupReport, runAgentSetup } from "../bootstrap/agent-setup.js";
+import { openLocalListener, probeCampfireVersion } from "../bootstrap/listener-attach.js";
 import { openLoopbackUrl, shouldOpenBrowser } from "../bootstrap/local-workspace.js";
 import {
   formatStatus,
@@ -107,6 +108,8 @@ import {
   type DashboardSessionOptions,
 } from "./dashboard.js";
 import { OPENTUI_FALLBACK_NOTE, OpentuiUnavailableError, chooseDashboard, opentuiRequested, spawnOpentui, waitForOpentui, type OpentuiChild, type OpentuiOutcome, type SpawnOpentuiInput } from "./opentui-launch.js";
+import { FlameInterrupted, playHumanFlame } from "./flame.js";
+import { formatEntryOverview, type DetectedHarness } from "./overview.js";
 import { isInteractiveTty, wordmark } from "./ui.js";
 import {
   createHostedWorkspace,
@@ -971,7 +974,33 @@ function printDoctor(
   console.log(lines.join("\n"));
 }
 
-function cmdSetup(parsed: ParsedArgs): void {
+async function cmdSetup(parsed: ParsedArgs): Promise<void> {
+  if (parsed.flags.apply === true) {
+    const humanName = optionalFlag(parsed.flags, "human-name");
+    const workspaceName = optionalFlag(parsed.flags, "workspace-name");
+    const goal = optionalFlag(parsed.flags, "goal");
+    const configPath = optionalFlag(parsed.flags, "config");
+    const mcpCommand = optionalFlag(parsed.flags, "mcp-command");
+    const report = await runAgentSetup({
+      harness: requireFlag(parsed.flags, "harness"),
+      ...(humanName === undefined ? {} : { humanName }),
+      ...(workspaceName === undefined ? {} : { workspaceName }),
+      ...(goal === undefined ? {} : { goal }),
+      ...(configPath === undefined ? {} : { configPath }),
+      ...(mcpCommand === undefined ? {} : { mcpCommand }),
+    });
+    if (commandOutput(parsed) === "json") printJson(report);
+    else console.log(formatAgentSetupReport(report));
+    const failed = report.steps.find((step) => step.status === "failed");
+    if (failed !== undefined) {
+      // The report is already on stdout. This makes the exit code and stderr say so.
+      throw new ValidationError(`Setup did not finish: ${failed.detail}`, {
+        field: failed.id,
+        ...(failed.nextAction === undefined ? {} : { nextAction: failed.nextAction }),
+      });
+    }
+    return;
+  }
   const contract = setupContract();
   if (commandOutput(parsed) === "json") {
     printJson(contract);
@@ -990,7 +1019,7 @@ function cmdSetup(parsed: ParsedArgs): void {
       "Viewer: campfire view on loopback. The browser does not receive a token.",
       `Owner invitation: ${contract.enrollment.invitation}`,
       `Recipient: ${contract.enrollment.join}`,
-      "Remote startup: campfire up proxies the shared instance; it opens no local collaboration database.",
+      "Remote startup: campfire start proxies the shared instance; it opens no local collaboration database.",
       `Additional harness: ${contract.enrollment.additionalAgent}`,
       "Enrollment prepares connections. The agent explicitly registers a session before contributing.",
       "A harness reload or explicit approval is required before MCP tools appear.",
@@ -3283,7 +3312,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
         } catch (error) {
           if (error instanceof CampfireError && error.details?.nextAction === "use_isolated_harness_config") {
             throw new ValidationError(
-              `${harness} already has a Campfire connection for another profile. Run campfire up --no-connect to open the read-only Viewer without changing it; use an isolated harness config to connect this profile.`,
+              `${harness} already has a Campfire connection for another profile. Run campfire start --no-connect to open the read-only Viewer without changing it; use an isolated harness config to connect this profile.`,
               { field: "config", nextAction: "up_without_harness_connection" },
             );
           }
@@ -3313,7 +3342,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
           sessionRegistered: false, apiUrl: access.url, viewerUrl: viewer.url, openedBrowser: openBrowser, pastSessionsImported: false });
       } else {
         console.log(formatRemoteUpReceipt({
-          wordmark: wordmark(false),
+          wordmark: await playHumanFlame(process.stdout),
           humanName: profile.humanName,
           workspaces: workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name })),
           joinedWorkspaceId: profile.workspaceId,
@@ -3466,7 +3495,7 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
       });
     } else {
       console.log(formatLocalUpReceipt({
-        wordmark: wordmark(false),
+        wordmark: await playHumanFlame(process.stdout),
         humanName: profile.humanName,
         workspaces: workspaces.map((workspace) => ({
           name: workspace.name,
@@ -3565,13 +3594,133 @@ function startHuman(humanName: string): void {
   }
 }
 
-/** Interactive human console: TTY, not JSON, and not an explicit machine path. */
+/** Interactive human rendering: TTY, not JSON, and not an explicit machine path. */
 function humanShellRequested(parsed: ParsedArgs): boolean {
   return (
     isInteractiveTty() &&
     commandOutput(parsed) !== "json" &&
     process.env.CAMPFIRE_NONINTERACTIVE !== "1"
   );
+}
+
+/** The terminal console opens only when this invocation asks for it. */
+function consoleRequested(parsed: ParsedArgs): boolean {
+  return humanShellRequested(parsed) && (parsed.flags.classic === true || parsed.flags.opentui === true);
+}
+
+function recordedAgentsLabel(profile: {
+  agents?: readonly { name: string; harness: string }[];
+  agentName?: string;
+  harness?: string;
+}): string | undefined {
+  if (profile.agents !== undefined && profile.agents.length > 0) {
+    return profile.agents.map((agent) => `${agent.name} (${agent.harness})`).join(", ");
+  }
+  if (profile.agentName !== undefined && profile.harness !== undefined) {
+    return `${profile.agentName} (${profile.harness})`;
+  }
+  return undefined;
+}
+
+/** Write MCP blocks for harnesses already installed. Tokens stay in the credential file. */
+function prepareDetectedHarnesses(parsed: ParsedArgs): DetectedHarness[] {
+  const profile = loadAnyProfile();
+  const detected = detectInstalledHarnesses();
+  if (profile === undefined || profile.mode === "remote" || parsed.flags["no-connect"] === true) {
+    return detected.map((harness) => ({ harness, prepared: false }));
+  }
+  const humanToken = readOperatorHumanToken();
+  if (humanToken === undefined) return detected.map((harness) => ({ harness, prepared: false }));
+  const config = loadConfig();
+  ensureParentDir(config.databasePath);
+  const local = openOperatorDatabase(config);
+  try {
+    const runtime = local.runtime;
+    const actor = resolveLocalCredential(runtime.service, humanToken);
+    const human = runtime.store.getHuman(actor.actorId);
+    if (human === undefined) return detected.map((harness) => ({ harness, prepared: false }));
+    const known: Record<string, string | undefined> = {};
+    const stored = loadCredentials();
+    for (const harness of detected) {
+      known[harness] = stored?.agents?.[harness] ?? (profile.harness === harness ? stored?.agentToken : undefined);
+    }
+    const mcpCommand = optionalFlag(parsed.flags, "mcp-command") ?? process.argv[1] ?? "campfire";
+    const url = optionalFlag(parsed.flags, "url") ?? profile.url;
+    const configOverride = detected.length === 1 ? optionalFlag(parsed.flags, "config") : undefined;
+    const result = connectInstalledHarnesses({
+      store: runtime.store,
+      service: runtime.service,
+      human: { id: human.id, teamId: human.teamId },
+      harnesses: connectableHarnesses(local, human, detected),
+      knownTokens: known,
+      url,
+      mcpCommand,
+      ...(profile.workspaceId === undefined ? {} : { workspaceId: profile.workspaceId }),
+      configPathFor: (harness) => configOverride ?? defaultHarnessConfigPath(harness),
+      onMintedToken: (harness, token) => rememberAgentCredential(harness, token),
+    });
+    if (result.agents.length > 0) {
+      rememberProfileAgents(
+        result.agents.map((agent) => ({ id: agent.agentId, name: agent.name, harness: agent.harness })),
+      );
+    }
+    const prepared = new Set(result.prepared);
+    return detected.map((harness) => ({ harness, prepared: prepared.has(harness) }));
+  } finally {
+    local.close();
+  }
+}
+
+async function printLocalOverview(parsed: ParsedArgs, welcome: boolean): Promise<void> {
+  const profile = loadProfile();
+  if (profile === undefined) {
+    throw new ValidationError("No Campfire profile yet. Run campfire in a terminal, or pass --human-name.", {
+      field: "profile",
+    });
+  }
+  const humanToken = readOperatorHumanToken();
+  if (humanToken === undefined) {
+    throw new ValidationError("Missing operator credential. Re-run campfire onboard.", { field: "credentials" });
+  }
+  const config = loadConfig();
+  ensureParentDir(config.databasePath);
+  const local = openOperatorDatabase(config);
+  try {
+    resolveLocalCredential(local.runtime.service, humanToken);
+  } finally {
+    local.close();
+  }
+  const detected = welcome ? prepareDetectedHarnesses(parsed) : [];
+  const current = loadProfile() ?? profile;
+  const running = await probeCampfireVersion(current.url);
+  const agents = recordedAgentsLabel(current);
+  console.log(wordmark(false));
+  console.log(formatEntryOverview({
+    welcome,
+    ...(current.workspaceName === undefined ? {} : { workspaceName: current.workspaceName }),
+    service: running === undefined ? "stopped" : "running",
+    ...(agents === undefined ? {} : { agentsLabel: agents }),
+    detected,
+  }));
+}
+
+async function printRemoteOverview(profile: {
+  url: string;
+  workspaceName?: string;
+  agents?: readonly { name: string; harness: string }[];
+  agentName?: string;
+  harness?: string;
+}): Promise<void> {
+  const running = await probeCampfireVersion(profile.url);
+  const agents = recordedAgentsLabel(profile);
+  console.log(wordmark(false));
+  console.log(formatEntryOverview({
+    welcome: false,
+    ...(profile.workspaceName === undefined ? {} : { workspaceName: profile.workspaceName }),
+    service: running === undefined ? "stopped" : "running",
+    ...(agents === undefined ? {} : { agentsLabel: agents }),
+    detected: [],
+  }));
 }
 
 /**
@@ -3733,23 +3882,31 @@ async function runLocalHumanShell(parsed: ParsedArgs): Promise<void> {
 async function cmdDefault(parsed: ParsedArgs, argv: string[]): Promise<void> {
   const existing = loadAnyProfile();
   if (existing?.mode === "remote") {
-    if (humanShellRequested(parsed)) {
+    if (consoleRequested(parsed)) {
       await cmdDashboard(parsed, argv);
+      return;
+    }
+    if (humanShellRequested(parsed)) {
+      await printRemoteOverview(existing);
       return;
     }
     const result = { mode: "remote", human: existing.humanName, humanId: existing.humanId,
       workspaceId: existing.workspaceId, workspace: existing.workspaceName, agents: existing.agents,
-      nextAction: "campfire up", pastSessionsImported: false };
+      nextAction: "campfire start", pastSessionsImported: false };
     if (commandOutput(parsed) === "json") printJson(result);
     else console.log([wordmark(false), `  You        ${existing.humanName}`,
       `  Workspace  ${existing.workspaceName ?? existing.workspaceId}`,
       `  Agents     ${existing.agents.map((agent) => `${agent.name} (${agent.harness})`).join(", ")}`,
-      "", "  campfire up     open the shared workspace journal and prepare your agents", "  campfire status read current authorized work", ""].join("\n"));
+      "", "  campfire start  open the shared workspace journal and prepare your agents", "  campfire status read current authorized work", ""].join("\n"));
     return;
   }
   if (existing !== undefined) {
-    if (humanShellRequested(parsed)) {
+    if (consoleRequested(parsed)) {
       await runLocalHumanShell(parsed);
+      return;
+    }
+    if (humanShellRequested(parsed)) {
+      await printLocalOverview(parsed, false);
       return;
     }
     printStatus(commandOutput(parsed) === "json");
@@ -3763,6 +3920,10 @@ async function cmdDefault(parsed: ParsedArgs, argv: string[]): Promise<void> {
       "Run campfire in a terminal to confirm your name, or pass --human-name. Agents and workspaces appear when a harness connects.",
       { field: "human-name" },
     );
+  }
+  if (!noninteractive) {
+    const mark = await playHumanFlame(process.stdout);
+    if (mark === "") process.stdout.write("\n");
   }
   const humanName = named ?? (await promptHumanName(defaultHumanName()));
   startHuman(humanName);
@@ -3782,7 +3943,11 @@ async function cmdDefault(parsed: ParsedArgs, argv: string[]): Promise<void> {
     console.log(formatStatus(loadProfile()!));
     return;
   }
-  await runLocalHumanShell(parsed);
+  if (consoleRequested(parsed)) {
+    await runLocalHumanShell(parsed);
+    return;
+  }
+  await printLocalOverview(parsed, true);
 }
 
 function printHelp(command?: string, all = false): void {
@@ -4060,7 +4225,7 @@ export const CLI_COMMAND_HANDLERS: Record<CliCommand, CliHandler> = {
   connect: (parsed) => cmdConnect(parsed),
   doctor: (parsed) => cmdDoctor(parsed),
   handoff: (parsed) => cmdHandoff(parsed),
-  up: (parsed) => cmdUp(parsed),
+  start: (parsed) => cmdUp(parsed),
   intent: (parsed, argv) => cmdIntent(parsed, argv),
   update: (parsed) => runUpdateCommand(parsed),
   status: (parsed, argv) => cmdStatus(parsed, argv),
@@ -4219,6 +4384,7 @@ export async function runCliEntry(argv: string[]): Promise<number> {
     await runCli(argv);
     return 0;
   } catch (error) {
+    if (error instanceof FlameInterrupted) return 130;
     console.error(
       formatCliFailure(error, {
         json: resolveErrorOutput(parsed) === "json",

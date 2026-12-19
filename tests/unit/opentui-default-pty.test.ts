@@ -8,8 +8,8 @@ import { SCENARIO, seedDatabase } from "../../fixtures/attention/att-001/seed.js
 import { vendoredBunPath, resolveTuiRoot } from "../../src/cli/opentui-launch.js";
 
 /**
- * Bare `campfire` in a pseudo-terminal: OpenTUI is the default, --classic and
- * CAMPFIRE_TUI=classic opt out. Scratch HOME/XDG/config, ports 19914/19915.
+ * Bare `campfire` in a pseudo-terminal prints the overview. `--classic` opens
+ * the classic dashboard. Scratch HOME/XDG/config, ports 19914/19915.
  * The real profile and ports 9414/9415 are never touched.
  */
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -88,13 +88,14 @@ function run(extraArgs: string[], extraEnv: Record<string, string>, ready: strin
 const text = (r: Run): string => Buffer.from(r.out, "base64").toString("utf8");
 
 maybe("bare campfire dashboard selection (pty)", () => {
-  it("launches the OpenTUI sidecar by default", () => {
-    const r = run([], {}, "Overview");
+  it("prints the overview and does not open the terminal console", () => {
+    const r = run([], {}, "Service");
     const screen = text(r);
     expect(r.timedOut, screen).toBe(false);
     expect(r.exit).toBe(0);
-    expect(screen).toContain("Overview");
-    expect(screen).toContain("\u001b[?1049h");
+    expect(screen).toContain("Service");
+    expect(screen).toContain("Workspace");
+    expect(screen).not.toContain("\u001b[?1049h");
     expect(r.err).not.toContain("classic dashboard");
   }, 60_000);
 
@@ -107,11 +108,13 @@ maybe("bare campfire dashboard selection (pty)", () => {
     expect(screen).not.toContain("Overview");
   }, 60_000);
 
-  it("CAMPFIRE_TUI=classic launches the classic dashboard", () => {
-    const r = run([], { CAMPFIRE_TUI: "classic" }, "GOAL");
+  it("CAMPFIRE_TUI=classic still prints the overview", () => {
+    const r = run([], { CAMPFIRE_TUI: "classic" }, "Service");
     const screen = text(r);
     expect(r.timedOut, screen).toBe(false);
     expect(r.exit).toBe(0);
-    expect(screen).not.toContain("Overview");
+    expect(screen).toContain("Service");
+    expect(screen).not.toContain("GOAL");
+    expect(screen).not.toContain("\u001b[?1049h");
   }, 60_000);
 });

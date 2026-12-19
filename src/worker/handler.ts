@@ -139,7 +139,7 @@ function isInstallRequestPath(path: string): boolean {
  * the origin root. Accept both for API routes; the installer is matched against
  * the original request path so `/campfire/install.sh` keeps working.
  */
-function apiPath(pathname: string): string {
+export function apiPath(pathname: string): string {
   if (pathname === "/campfire") return "/";
   if (pathname.startsWith("/campfire/")) return pathname.slice("/campfire".length);
   return pathname;
@@ -428,6 +428,30 @@ async function fetchInstallerAsset(
   }
 }
 
+/**
+ * Public setup documents for people's coding agents. The zone route sends every
+ * `/campfire/*` request here, so anything not served here is a 404 on the site.
+ */
+const AGENT_DOC_TYPES: Readonly<Record<string, string>> = {
+  "/campfire/setup.md": "text/markdown; charset=utf-8",
+  "/campfire/llms.txt": "text/plain; charset=utf-8",
+};
+
+async function handleAgentDoc(
+  request: Request,
+  assetsFetch: AssetsFetch | undefined,
+): Promise<Response | undefined> {
+  const path = new URL(request.url).pathname;
+  const type = Object.hasOwn(AGENT_DOC_TYPES, path) ? AGENT_DOC_TYPES[path] : undefined;
+  if (type === undefined) return undefined;
+  const response = await fetchInstallerAsset(request, assetsFetch, path);
+  if (response.status < 200 || response.status >= 300) return response;
+  const headers = new Headers(response.headers);
+  headers.set("content-type", type);
+  headers.set("cache-control", "public, max-age=300");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 async function handleInstaller(
   request: Request,
   assetsFetch: AssetsFetch | undefined,
@@ -620,6 +644,8 @@ export function createWorkerHandler(options: SyncWorkerHandlerOptions): (request
         if (installRequest !== undefined) return installRequest;
         const installerResponse = await handleInstaller(request, assetsFetch, installer);
         if (installerResponse !== undefined) return installerResponse;
+        const agentDoc = await handleAgentDoc(request, assetsFetch);
+        if (agentDoc !== undefined) return agentDoc;
         if (path.startsWith("/api/")) {
           return await handleSyncViewerGet(service, request, url);
         }
@@ -713,6 +739,8 @@ export function createD1WorkerHandler(options: D1WorkerHandlerOptions): (request
         if (installRequest !== undefined) return installRequest;
         const installerResponse = await handleInstaller(request, assetsFetch, installer);
         if (installerResponse !== undefined) return installerResponse;
+        const agentDoc = await handleAgentDoc(request, assetsFetch);
+        if (agentDoc !== undefined) return agentDoc;
         if (path.startsWith("/api/")) {
           return await handleAsyncViewerGet(service, request, url, options);
         }

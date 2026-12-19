@@ -81,7 +81,7 @@ export function connectWriteConfig(harness: ReceiptHarness): string {
 }
 
 // ---------------------------------------------------------------------------
-// Local listener receipt. Interactive `campfire` and headless `campfire up` share it.
+// Local listener receipt. Interactive `campfire` and headless `campfire start` share it.
 // ---------------------------------------------------------------------------
 
 export interface LocalUpReceiptInput {
@@ -180,7 +180,7 @@ export function formatLocalStatusReceipt(input: LocalStatusReceiptInput): string
       lines.push(receiptRow("Agents", `${input.agents}  (recorded, not live)`));
     }
     lines.push(
-      "  Next: Run campfire to reopen Campfire and prepare your harness's tools.",
+      "  Next: Run campfire start to start the local service and prepare your harness's tools.",
       `${NEXT_INDENT}Then, in that session, describe the work you want to do;`,
       `${NEXT_INDENT}your agent can create a Campfire workspace and goal with you.`,
       PAST_SESSIONS_LINE,
@@ -192,7 +192,7 @@ export function formatLocalStatusReceipt(input: LocalStatusReceiptInput): string
   if (input.agents !== undefined) lines.push(receiptRow("Agents", input.agents));
   lines.push(
     nextCommand("  Next: ", "campfire status", "read your current authorized work"),
-    nextCommand(NEXT_INDENT, "campfire", "open Campfire and prepare your harness's tools"),
+    nextCommand(NEXT_INDENT, "campfire start", "start the local service"),
     "  Saved local profile — not live service or agent status.",
   );
   return lines.join("\n");
@@ -290,9 +290,9 @@ export function formatRemoteUpReceipt(input: RemoteUpReceiptInput): string {
       `${NEXT_INDENT}begin from ${target}.`,
     );
   } else if (!input.connect) {
-    lines.push("  Next: Run campfire up without --no-connect to prepare your enrolled harness's Campfire tools.");
+    lines.push("  Next: Run campfire start without --no-connect to prepare your enrolled harness's Campfire tools.");
   } else {
-    lines.push("  Next: Install Codex or OpenCode, then run campfire up to prepare its Campfire tools.");
+    lines.push("  Next: Install Codex or OpenCode, then run campfire start to prepare its Campfire tools.");
   }
   lines.push("", `  ${VIEWER_READ_ONLY_SENTENCE}`);
   return lines.join("\n");

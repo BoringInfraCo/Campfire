@@ -4,7 +4,7 @@
  */
 export interface OwnedCampfireService {
   profileMode: "local" | "remote";
-  /** Startup argv after the node binary, for example `["up"]`. */
+  /** Startup argv after the node binary, for example `["start"]`. */
   argv: readonly string[];
   apiUrl?: string;
   viewerUrl?: string;

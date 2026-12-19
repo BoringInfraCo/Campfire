@@ -20,6 +20,7 @@ import type { CampfireWorkerEnv } from "./d1-types.js";
 import { createD1WorkerHandler } from "./handler.js";
 import { createD1TelemetryGuard } from "../telemetry/guard.js";
 import { recordAlphaRequest } from "./alpha-observability.js";
+import { databaseAnswers, pagingFor } from "./paging.js";
 import type { TelemetryGateMode } from "./telemetry.js";
 
 interface WorkerContext {
@@ -121,7 +122,17 @@ export default {
       telemetryGuard: createD1TelemetryGuard(env.DB),
       telemetryGateMode: telemetryGateMode(env),
     });
-    const response = await handle(request);
+    const paging = pagingFor(env.HARK_PAGING_WEBHOOK_URL);
+    let response: Response;
+    try {
+      response = await handle(request);
+    } catch (error) {
+      const page = paging?.observeCrash();
+      if (page !== undefined) ctx.waitUntil(page);
+      throw error;
+    }
+    const page = paging?.observeRequest(new URL(request.url).pathname, response.status);
+    if (page !== undefined) ctx.waitUntil(page);
     recordAlphaRequest(env.ALPHA_OPS, request, response.status, performance.now() - startedAt);
     // Immediate delivery is retained for writes, so a freshly enqueued delivery
     // still leaves the instance without waiting for the scheduled trigger.
@@ -131,8 +142,18 @@ export default {
     return response;
   },
 
-  async scheduled(_controller: unknown, env: CampfireWorkerEnv, ctx: WorkerContext): Promise<void> {
+  async scheduled(controller: unknown, env: CampfireWorkerEnv, ctx: WorkerContext): Promise<void> {
     // The scheduled trigger is the retry/lease-recovery path and is retained.
-    ctx.waitUntil(deliverPending(env).catch(() => undefined));
+    const paging = pagingFor(env.HARK_PAGING_WEBHOOK_URL);
+    if (paging === undefined) {
+      ctx.waitUntil(deliverPending(env).catch(() => undefined));
+      return;
+    }
+    ctx.waitUntil((async () => {
+      const delivery = await deliverPending(env).then(() => true, () => false);
+      const database = await databaseAnswers(env.DB);
+      const cron = (controller as { cron?: unknown } | undefined)?.cron;
+      await paging.observeSchedule({ database, delivery }, typeof cron === "string" ? cron : undefined);
+    })());
   },
 };

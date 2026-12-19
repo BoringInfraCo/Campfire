@@ -1,0 +1,21 @@
+# Campfire
+
+> A shared workspace where people and their agents continue the same authorized work.
+
+## Set up Campfire for someone
+
+Read and follow https://boringinfra.company/campfire/setup.md
+
+## Install
+
+    curl -fsSL https://boringinfra.company/campfire/install.sh | sh
+
+Requires Node.js 22 or newer. macOS or Linux. The Mac app is coming soon.
+
+## Documentation
+
+- [Agent setup](https://boringinfra.company/campfire/setup.md)
+- [Overview](https://boringinfra.company/docs/products/campfire/overview.md)
+- [Quick start](https://boringinfra.company/docs/products/campfire/quick-start.md)
+- [Use cases](https://boringinfra.company/docs/products/campfire/use-cases.md)
+- [Source and releases](https://github.com/BoringInfraCo/Campfire)

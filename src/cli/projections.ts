@@ -226,7 +226,7 @@ export function buildAwaitingWorkspace(human?: {
     state: "awaiting_workspace",
     ...(human === undefined ? {} : { human }),
     next: [
-      { command: "campfire", when: "Open Campfire so an agent can connect" },
+      { command: "campfire start", when: "Start the local service so an agent can connect" },
       { command: "campfire --help", when: "See the command list" },
     ],
   };

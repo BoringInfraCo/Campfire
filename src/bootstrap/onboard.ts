@@ -129,7 +129,7 @@ export function onboardInstallation(
       goal: { id: goal.id, title: goal.title, status: goal.status },
       next: {
         serve: `CAMPFIRE_DB=${config.databasePath} campfire serve`,
-        up: "campfire up",
+        up: "campfire start",
         harness: {
           env: ["CAMPFIRE_URL", "CAMPFIRE_TOKEN", "CAMPFIRE_HARNESS"],
           harness: input.harness,

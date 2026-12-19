@@ -1,7 +1,7 @@
 /**
  * On-demand loopback listener (Sprint 018).
  *
- * A harness session may start the same listener `campfire up` starts when
+ * A harness session may start the same listener `campfire start` starts when
  * nothing is already accepting connections. The listening process owns
  * SQLite. This module stays an HTTP client: it does not open the database
  * and it does not read the operator credential file. The spawned CLI loads
@@ -45,13 +45,13 @@ export interface ListenerReady {
 export interface ListenerDown {
   ready: false;
   message: string;
-  details: { field: "CAMPFIRE_URL"; nextAction: "campfire up" | "check_campfire_url"; url: string };
+  details: { field: "CAMPFIRE_URL"; nextAction: "campfire start" | "check_campfire_url"; url: string };
 }
 
 export type EnsureListenerResult = ListenerReady | ListenerDown;
 
 function down(url: string, local: boolean): ListenerDown {
-  // `campfire up` starts the loopback listener. It does not serve a remote URL.
+  // `campfire start` starts the loopback listener. It does not serve a remote URL.
   const message = local
     ? `Unable to reach Campfire at ${url}. Run campfire.`
     : `Unable to reach Campfire at ${url}.`;
@@ -60,7 +60,7 @@ function down(url: string, local: boolean): ListenerDown {
     message,
     details: {
       field: "CAMPFIRE_URL",
-      nextAction: local ? "campfire up" : "check_campfire_url",
+      nextAction: local ? "campfire start" : "check_campfire_url",
       url,
     },
   };
@@ -87,7 +87,7 @@ function endpoint(url: string): { host: string; port: number; loopback: boolean 
   return { host: parsed.hostname, port, loopback: isLoopbackHostname(parsed.hostname) };
 }
 
-/** True when re-execing this file would run `campfire up`, not the MCP entry. */
+/** True when re-execing this file would run `campfire start`, not the MCP entry. */
 export function isCampfireCliEntry(entry: string): boolean {
   return /(?:^|[/\\])cli[/\\]index\.(?:js|ts)$/.test(entry);
 }
@@ -228,7 +228,7 @@ export async function ensureLocalListener(input: EnsureListenerInput): Promise<E
       args: [
         ...execArgv,
         cliEntry,
-        "up",
+        "start",
         "--no-open",
         "--no-connect",
         "--host",

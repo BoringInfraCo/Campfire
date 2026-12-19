@@ -64,7 +64,6 @@ describe("CMP-001 whole-handshake size", () => {
     expect(raw).toBeDefined();
     const frame = `${JSON.stringify(raw)}\n`;
     const bytes = Buffer.byteLength(frame, "utf8");
-    // eslint-disable-next-line no-console
     process.stdout.write(`cmp-001 tools/list frame bytes: ${bytes} (baseline ${BASELINE_BYTES}, ceiling ${CEILING_BYTES}, ratio ${(bytes / BASELINE_BYTES).toFixed(3)})\n`);
     expect(bytes).toBeLessThanOrEqual(CEILING_BYTES);
     // FAC-001 F9/F11: the real attention tool is inside the unchanged ceiling with no outputSchema.

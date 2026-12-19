@@ -132,7 +132,7 @@ TELEMETRY_GATE_MODE = "enforce"
 [assets]
 # The release installer shares ./public with locally packaged Viewer files.
 # Run the Worker before every asset request so the public Worker serves only
-# /campfire/install.sh and versioned installers; the journal is loopback-only.
+# the installers, /campfire/setup.md and /campfire/llms.txt; the journal is loopback-only.
 directory = "./public"
 binding = "ASSETS"
 run_worker_first = true

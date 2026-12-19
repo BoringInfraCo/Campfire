@@ -7,7 +7,7 @@
  * typed intents over loopback, and the bridge forwards ONLY the allowlisted
  * methods (src/intent/allowlist.ts) through the operator's own call closure —
  * the same pre-authorized process-closure pattern as the Viewer
- * (`campfire view`) and `campfire up`.
+ * (`campfire view`) and `campfire start`.
  *
  * Boundary invariants:
  * - The desktop holds no token to any Campfire surface. Identity is entirely

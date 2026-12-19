@@ -1,7 +1,8 @@
 /**
- * Bare `campfire` on an interactive terminal opens the read-only console.
- * Scripts and JSON keep the status card. The dashboard frame stays mocked so
- * this test does not bind a port or enter raw mode.
+ * Bare `campfire` on an interactive terminal prints the overview.
+ * `--classic` and `--opentui` open the console. Scripts and JSON keep the
+ * status card. The dashboard frame stays mocked so this test does not bind
+ * a port or enter raw mode.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +62,7 @@ describe("bare campfire human shell", () => {
       errors.push(args.map(String).join(" "));
     });
     listenerClosed = false;
+    vi.stubEnv("CAMPFIRE_NONINTERACTIVE", "");
     vi.stubEnv("CAMPFIRE_TUI", "opentui");
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("connect ECONNREFUSED");
@@ -98,7 +100,23 @@ describe("bare campfire human shell", () => {
     return { token: started.token, workspaceId: workspace.id, humanId: started.humanId };
   }
 
-  it("does not print an authorization trace and opens the console when there is no workspace", async () => {
+  it("welcomes a first interactive run and does not start the listener", async () => {
+    prepare();
+    setTty(process.stdin, true);
+    setTty(process.stdout, true);
+    expect(await runCliEntry(["--human-name", "Ada"])).toBe(0);
+    const text = output.join("\n");
+    expect(text).toContain("Welcome to Campfire");
+    expect(text).toContain("None yet");
+    expect(text).toContain("Stopped");
+    expect(text).toContain("Past sessions are not imported.");
+    expect(localWorkspace.startLocalWorkspace).not.toHaveBeenCalled();
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
+    expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
+    expect(text).not.toContain("workspace was created");
+  });
+
+  it("does not print an authorization trace and prints the overview when there is no workspace", async () => {
     prepare();
     const runtime = createRuntimeFromPath(dbPath);
     const started = beginHuman(runtime.store, runtime.service, runtime.config, "Ada");
@@ -123,12 +141,11 @@ describe("bare campfire human shell", () => {
     expect(traces.join("")).not.toContain('"event":"authz"');
     expect(`${output.join("\n")}\n${errors.join("\n")}`).not.toContain("EADDRINUSE");
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(opentui.spawnOpentui).mock.calls[0]?.[0]).toMatchObject({
-      awaitingWorkspace: true,
-      workspaceId: "",
-      baseUrl: "http://127.0.0.1:9414",
-    });
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
+    expect(localWorkspace.startLocalWorkspace).not.toHaveBeenCalled();
+    const text = output.join("\n");
+    expect(text).toContain("None yet");
+    expect(text).toContain("Stopped");
   });
 
   it("reports a mismatched local credential without opening the console or changing the database", async () => {
@@ -146,28 +163,21 @@ describe("bare campfire human shell", () => {
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
   });
 
-  it("opens the dashboard for a TTY local profile with a workspace and does not print the status card", async () => {
+  it("prints the overview for a TTY local profile and does not print the status card", async () => {
     prepare();
-    const { token, workspaceId, humanId } = localProfileWithWorkspace();
+    const { token } = localProfileWithWorkspace();
     setTty(process.stdin, true);
     setTty(process.stdout, true);
 
     expect(await runCliEntry(["--db", dbPath])).toBe(0);
 
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(opentui.spawnOpentui).mock.calls[0]?.[0]).toMatchObject({
-      baseUrl: "http://127.0.0.1:9414",
-      token,
-      workspaceId,
-      awaitingWorkspace: false,
-      actorId: humanId,
-      actorType: "human",
-    });
-    expect(localWorkspace.startLocalWorkspace).toHaveBeenCalledTimes(1);
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
+    expect(localWorkspace.startLocalWorkspace).not.toHaveBeenCalled();
     expect(localWorkspace.openLoopbackUrl).not.toHaveBeenCalled();
-    expect(listenerClosed).toBe(true);
     const text = `${output.join("\n")}\n${errors.join("\n")}`;
+    expect(text).toContain("billing deploy");
+    expect(text).toContain("Stopped");
     expect(text).not.toContain("Saved local profile");
     expect(text).not.toContain("open the Viewer and prepare your harness's tools");
     expect(text).not.toContain("Campfire is running");
@@ -181,23 +191,23 @@ describe("bare campfire human shell", () => {
     setTty(process.stdout, true);
     vi.mocked(opentui.spawnOpentui).mockImplementation(() => { throw new opentui.OpentuiUnavailableError(); });
 
-    expect(await runCliEntry(["--db", dbPath])).toBe(0);
+    expect(await runCliEntry(["--db", dbPath, "--opentui"])).toBe(0);
     expect(dashboard.runDashboardSession).toHaveBeenCalledTimes(1);
     expect(vi.mocked(dashboard.runDashboardSession).mock.calls[0]?.[0]).toMatchObject({ workspaceId });
     expect(opentui.waitForOpentui).not.toHaveBeenCalled();
     expect(errors.join("\n")).toContain("Using the classic dashboard");
   });
 
-  it("selects the classic dashboard when CAMPFIRE_TUI=classic", async () => {
+  it("prints the overview when CAMPFIRE_TUI=classic and no console flag is set", async () => {
     prepare();
-    const { workspaceId } = localProfileWithWorkspace();
+    localProfileWithWorkspace();
     setTty(process.stdin, true);
     setTty(process.stdout, true);
     vi.stubEnv("CAMPFIRE_TUI", "classic");
     expect(await runCliEntry(["--db", dbPath])).toBe(0);
-    expect(dashboard.runDashboardSession).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(dashboard.runDashboardSession).mock.calls[0]?.[0]).toMatchObject({ workspaceId });
+    expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
     expect(opentui.spawnOpentui).not.toHaveBeenCalled();
+    expect(output.join("\n")).toContain("billing deploy");
     vi.unstubAllEnvs();
   });
 
@@ -211,13 +221,14 @@ describe("bare campfire human shell", () => {
     expect(dashboard.runDashboardSession).toHaveBeenCalledTimes(1);
     expect(opentui.spawnOpentui).not.toHaveBeenCalled();
     expect(await runCliEntry(["--db", dbPath])).toBe(0);
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
     expect(dashboard.runDashboardSession).toHaveBeenCalledTimes(1);
+    expect(output.join("\n")).toContain("billing deploy");
     expect(await runCliEntry(["--db", dbPath, "--opentui"])).toBe(0);
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(2);
+    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to classic with one note when the default sidecar is unavailable at preflight", async () => {
+  it("prints the overview without a fallback note when no console is requested", async () => {
     prepare();
     localProfileWithWorkspace();
     setTty(process.stdin, true);
@@ -226,8 +237,9 @@ describe("bare campfire human shell", () => {
     vi.mocked(opentui.spawnOpentui).mockImplementation(() => { throw new opentui.OpentuiUnavailableError(); });
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await runCliEntry(["--db", dbPath])).toBe(0);
-    expect(dashboard.runDashboardSession).toHaveBeenCalledTimes(1);
-    expect(errors.mock.calls.filter((c) => String(c[0]) === opentui.OPENTUI_FALLBACK_NOTE)).toHaveLength(1);
+    expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
+    expect(errors.mock.calls.filter((c) => String(c[0]) === opentui.OPENTUI_FALLBACK_NOTE)).toHaveLength(0);
+    expect(output.join("\n")).toContain("Stopped");
     errors.mockRestore();
   });
 
@@ -258,7 +270,7 @@ describe("bare campfire human shell", () => {
     setTty(process.stdout, true);
     vi.mocked(opentui.waitForOpentui).mockRejectedValue(new Error("sidecar failed"));
 
-    expect(await runCliEntry(["--db", dbPath])).toBe(1);
+    expect(await runCliEntry(["--db", dbPath, "--opentui"])).toBe(1);
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
     expect(errors.join("\n")).toContain("sidecar failed");
   });
@@ -303,7 +315,7 @@ describe("bare campfire human shell", () => {
     expect(localWorkspace.openLoopbackUrl).not.toHaveBeenCalled();
     const text = output.join("\n");
     expect(text).toContain("Saved local profile — not live service or agent status.");
-    expect(text).toContain("open Campfire and prepare your harness's tools");
+    expect(text).toContain("start the local service");
     expect(text).not.toContain(token);
 
     output.length = 0;
@@ -332,7 +344,7 @@ describe("bare campfire human shell", () => {
     vi.unstubAllEnvs();
   });
 
-  it("opens a remote profile in the dashboard without a local listener", async () => {
+  it("prints a remote profile overview without a local listener", async () => {
     prepare();
     persistRemoteProfile({
       url: "https://shared.example.test/team-a",
@@ -349,26 +361,21 @@ describe("bare campfire human shell", () => {
     expect(await runCliEntry([])).toBe(0);
 
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(opentui.spawnOpentui).mock.calls[0]?.[0]).toMatchObject({
-      baseUrl: "https://shared.example.test/team-a",
-      token: "human-secret-sentinel",
-      workspaceId: "ws_existing",
-      awaitingWorkspace: false,
-      actorId: "hum_alice",
-      actorType: "human",
-    });
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
     expect(localWorkspace.startLocalWorkspace).not.toHaveBeenCalled();
     expect(localWorkspace.openLoopbackUrl).not.toHaveBeenCalled();
     const text = `${output.join("\n")}\n${errors.join("\n")}`;
+    expect(text).toContain("Alice");
+    expect(text).toContain("Old receipt name");
+    expect(text).toContain("Stopped");
     expect(text).not.toContain("open the shared workspace journal");
     expect(text).not.toContain("human-secret-sentinel");
     expect(text).not.toContain("codex-secret-sentinel");
   });
 
-  it("attaches to a Campfire that is already listening and does not stop it on quit", async () => {
+  it("reports a listener that is already running and does not start another", async () => {
     prepare();
-    const { workspaceId, humanId } = localProfileWithWorkspace();
+    localProfileWithWorkspace();
     setTty(process.stdin, true);
     setTty(process.stdout, true);
     vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
@@ -384,13 +391,8 @@ describe("bare campfire human shell", () => {
     expect(localWorkspace.startLocalWorkspace).not.toHaveBeenCalled();
     expect(listenerClosed).toBe(false);
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();
-    expect(opentui.spawnOpentui).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(opentui.spawnOpentui).mock.calls[0]?.[0]).toMatchObject({
-      workspaceId,
-      actorId: humanId,
-      actorType: "human",
-      awaitingWorkspace: false,
-    });
+    expect(opentui.spawnOpentui).not.toHaveBeenCalled();
+    expect(output.join("\n")).toContain("Running");
     expect(`${output.join("\n")}\n${errors.join("\n")}`).not.toContain("EADDRINUSE");
   });
 
@@ -414,7 +416,7 @@ describe("bare campfire human shell", () => {
       };
     });
 
-    expect(await runCliEntry(["--db", dbPath])).toBe(0);
+    expect(await runCliEntry(["--db", dbPath, "--opentui"])).toBe(0);
 
     expect(localWorkspace.startLocalWorkspace).toHaveBeenCalledTimes(2);
     expect(vi.mocked(localWorkspace.startLocalWorkspace).mock.calls[1]?.[0]).toMatchObject({
@@ -438,7 +440,7 @@ describe("bare campfire human shell", () => {
       throw error;
     });
 
-    expect(await runCliEntry(["--db", dbPath, "--port", "9414"])).toBe(1);
+    expect(await runCliEntry(["--db", dbPath, "--opentui", "--port", "9414"])).toBe(1);
 
     expect(localWorkspace.startLocalWorkspace).toHaveBeenCalledTimes(1);
     expect(dashboard.runDashboardSession).not.toHaveBeenCalled();

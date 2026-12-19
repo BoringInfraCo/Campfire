@@ -202,7 +202,6 @@ type Svc = Awaited<ReturnType<typeof setup>>;
 async function both<T>(s: Svc, fn: (svc: ReturnType<typeof wrap>) => T | Promise<T>): Promise<[T, T]> {
   return [await fn(wrap(s.sync)), await fn(wrap(s.async_))];
 }
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnySvc = { [k: string]: (...a: any[]) => any } & Record<"createWorkspace" | "createTask" | "updateTask" | "addArtifact" | "addFinding" | "citeFindingEvidence" | "correctFinding" | "withdrawFinding" | "addDecision" | "citeDecisionBasis" | "acceptDecision" | "retireDecision" | "getTaskInWorkspace" | "getFindingInWorkspace" | "getDecisionInWorkspace" | "getArtifactInWorkspace" | "listTasksPage", (...a: any[]) => any>;
 function wrap(svc: unknown): AnySvc {
   return svc as AnySvc;

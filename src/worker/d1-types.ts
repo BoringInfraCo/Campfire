@@ -39,6 +39,11 @@ export interface AssetsFetcher {
 
 export interface CampfireWorkerEnv {
   DB: D1Database;
+  /**
+   * Hark paging webhook (a `wrangler secret`, never a var). Optional: unset or
+   * not https means no paging, and nothing else changes.
+   */
+  HARK_PAGING_WEBHOOK_URL?: string;
   /** Optional for API-only isolated deployments. */
   ASSETS?: AssetsFetcher;
   /**

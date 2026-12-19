@@ -3,7 +3,7 @@ onboard
 connect
 doctor
 handoff
-up
+start
 status
 dashboard
 agents

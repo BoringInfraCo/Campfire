@@ -91,7 +91,7 @@ describe("sprint 017 first-run CLI", () => {
     };
     expect(receipt.human.token).toMatch(/^cft_/);
     expect(receipt.agent.token).toMatch(/^cft_/);
-    expect(receipt.next.up).toBe("campfire up");
+    expect(receipt.next.up).toBe("campfire start");
     expect(receipt.next.serve).toContain("campfire serve");
 
     stdout.length = 0;
@@ -123,7 +123,7 @@ describe("sprint 017 first-run CLI", () => {
     const text = stdout.join("\n");
     expect(text).not.toMatch(/cft_/);
     expect(text).toContain("Next: campfire");
-    expect(text).not.toContain("campfire up");
+    expect(text).not.toContain("campfire start");
     expect(text).toContain("Credentials are stored locally");
   });
 });

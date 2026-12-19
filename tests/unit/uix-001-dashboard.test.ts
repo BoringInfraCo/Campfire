@@ -403,7 +403,7 @@ describe("UIX-001 dashboard", () => {
     expect(viewerLabelDrift(APP_JS)).toEqual([]);
   });
 
-  it("opens the terminal shell from campfire, not a separate dashboard command", () => {
+  it("keeps dashboard off the command list", () => {
     expect(CLI_COMMAND_NAMES).not.toContain("dashboard");
     expect(formatUsage()).not.toContain("campfire dashboard");
   });

@@ -75,7 +75,7 @@ export function commandForNextAction(
     case "use_isolated_harness_config":
       return `campfire connect --harness ${harness} --config <private-config-path>`;
     case "up_without_harness_connection":
-      return "campfire up --no-connect --no-open";
+      return "campfire start --no-connect --no-open";
     case "check_invitation_scope":
     case "select_supported_harness":
       return "campfire join --help";
@@ -137,7 +137,7 @@ export function commandForNextAction(
     case "reload_or_new_process":
       return `campfire connect --harness ${harness}`;
     case "open_viewer_url":
-      return "campfire up";
+      return "campfire start";
     case "use_enrolled_endpoint":
       return "campfire status";
     case "supply_override_credential":
@@ -150,7 +150,7 @@ export function commandForNextAction(
     case "start campfire serve":
       return "campfire serve";
     case "start_campfire_view":
-      return "campfire up";
+      return "campfire start";
     case "register_agent_session":
     case "register_agent_session_then_pass_session":
     case "unknown_session":
@@ -272,7 +272,7 @@ export function nextStepsForError(error: unknown, command?: string): CliNextStep
     ];
   }
 
-  if (field === "human-name" && (command === undefined || command === "up")) {
+  if (field === "human-name" && (command === undefined || command === "start" || command === "up")) {
     return [
       { command: "campfire --human-name <name>", when: "Record the operator in a terminal" },
       { command: "campfire onboard --help", when: "Non-interactive first-run path" },
