@@ -102,9 +102,9 @@ describe("NAV-002 bounded reads", () => {
     // FAC-001 (A2.11) adds exactly one HTTP method, `get_workspace_attention`.
     // SES-001 A3 adds five session methods (instruct, decide, grant, revoke, list instructions): 63 + 5.
     // Workspace conversation adds the send and the read: 68 + 2.
-    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(70);
+    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(72);
     expect(CAMPFIRE_HTTP_METHODS).toEqual(
-      expect.arrayContaining(["list_workspace_participants", "get_record_history", "add_message", "list_messages"]),
+      expect.arrayContaining(["list_workspace_participants", "get_record_history", "add_message", "list_messages", "list_needs_you", "list_workspace_presence"]),
     );
     expect([...VIEWER_READ_METHODS]).toEqual([
       "whoami",
@@ -122,13 +122,15 @@ describe("NAV-002 bounded reads", () => {
       "list_agent_sessions",
       "get_agent_session_watch",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
       "get_action_proposal",
       "list_messages",
     ]);
     // The desktop intent channel adds exactly one CLI name (Phase C):
     // `intent`, the loopback bridge whose allowlist is numbered below.
     // FAC-001 (A2.11) adds exactly one more: `attention`.
-    expect(CLI_COMMAND_NAMES).toHaveLength(69);
+    expect(CLI_COMMAND_NAMES).toHaveLength(71);
     expect(CLI_COMMAND_NAMES).toContain("intent");
     const listed = (source: string): string[] => {
       const match = /const VIEWER_READ_METHODS = \[([\s\S]*?)\] as const/.exec(source);
@@ -269,13 +271,15 @@ describe("NAV-002 bounded reads", () => {
     const full = service.getWorkspaceContext(ana, LAB);
     expect(full.participants).toHaveLength(57);
     expect(full).not.toHaveProperty("participantsCoverage");
-    expect(Buffer.byteLength(JSON.stringify(full), "utf8")).toBe(64920);
+    // 65701: recipient-orientation enrichment adds artifact accessibility
+    // labels and the suggested-action contribution hint (was 64920).
+    expect(Buffer.byteLength(JSON.stringify(full), "utf8")).toBe(65701);
     expect(Buffer.byteLength(JSON.stringify(full.participants), "utf8")).toBe(9197);
 
     const omitted = service.getWorkspaceContext(ana, LAB, { participants: "omit" });
     expect(omitted.participants).toEqual([]);
     expect(omitted.participantsCoverage).toEqual({ returned: 0, total: 57, truncated: true, omitted: true });
-    expect(Buffer.byteLength(JSON.stringify(omitted), "utf8")).toBeLessThanOrEqual(56000);
+    expect(Buffer.byteLength(JSON.stringify(omitted), "utf8")).toBeLessThanOrEqual(57000);
     expect(thrown(() => service.getWorkspaceContext(ana, LAB, { participants: "all" as "omit" })).message).toBe(
       "participants must be omit",
     );
@@ -534,24 +538,30 @@ describe("NAV-002 bounded reads", () => {
     });
   });
 
-  it("registers the MCP reads and rejects a malformed limit before a roster", async () => {
+  it("registers the collapsed MCP reads and rejects a malformed limit before a roster", async () => {
     const server = createCampfireMcpServer({ service, identity: { ctx: ana } });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "nav-002", version: "0" });
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["list_workspace_participants", "get_record_history"]));
-    const described = (await client.listTools()).tools.filter((tool) =>
-      tool.name === "list_workspace_participants" || tool.name === "get_record_history",
-    );
-    expect(described.map((tool) => tool.description).join("\n")).toMatch(/not a team directory/);
-    expect(described.map((tool) => tool.description).join("\n")).toMatch(/not live presence/);
-    expect(described.find((tool) => tool.name === "get_record_history")?.description).toMatch(/Matching contributions only/);
+    // History is folded into get_activity; participants come from get_workspace_context.
+    expect(names).toEqual(expect.arrayContaining(["get_activity", "get_workspace_context"]));
+    expect(names).not.toContain("list_workspace_participants");
+    expect(names).not.toContain("get_record_history");
+    const activity = (await client.listTools()).tools.find((tool) => tool.name === "get_activity");
+    expect(activity?.description).toMatch(/history/);
+    const contextResult = (await client.callTool({
+      name: "get_workspace_context",
+      arguments: { workspaceId: LAB },
+    })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+    expect(contextResult.isError).not.toBe(true);
+    const context = JSON.parse(contextResult.content![0]!.text!) as { participants: Array<{ actor: { actorId: string } }> };
+    expect(context.participants.map((entry) => entry.actor.actorId)).toContain("agt_nav001_01");
 
     const badLimit = await client.callTool({
-      name: "list_workspace_participants",
-      arguments: { workspaceId: LAB, limit: 0 },
+      name: "get_activity",
+      arguments: { workspaceId: LAB, objectType: "decision", objectId: REVIEW, limit: 0 },
     });
     expect(badLimit.isError).toBe(true);
     expect(JSON.stringify(badLimit)).not.toContain("agt_nav001_01");
@@ -568,8 +578,8 @@ describe("NAV-002 bounded reads", () => {
     await zedServer.connect(zedServerTransport);
     await zedClient.connect(zedClientTransport);
     const denied = await zedClient.callTool({
-      name: "get_record_history",
-      arguments: { workspaceId: LAB, objectType: "decision", objectId: REVIEW, cursor: "not-a-cursor", limit: 101 },
+      name: "get_activity",
+      arguments: { workspaceId: LAB, objectType: "decision", objectId: REVIEW, cursor: "not-a-cursor", limit: 10 },
     });
     expect(denied.isError).toBe(true);
     const deniedText = JSON.stringify(denied);

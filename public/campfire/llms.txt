@@ -10,7 +10,8 @@ Read and follow https://boringinfra.company/campfire/setup.md
 
     curl -fsSL https://boringinfra.company/campfire/install.sh | sh
 
-Requires Node.js 22 or newer. macOS or Linux. The Mac app is coming soon.
+Requires Node.js 22 or newer. macOS or Linux. Campfire Desktop is the flagship
+native workspace; check https://boringinfra.company/campfire for availability.
 
 ## Documentation
 

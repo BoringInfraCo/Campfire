@@ -1,8 +1,23 @@
 # Campfire
 
-**The shared workspace where people and their agents work together.**
+**The workspace for builders.**
 
-Campfire is a secure, harness-independent collaboration layer for durable work state: goals, tasks, findings, decisions, artifacts, and provenance. It lets another authorized human-agent pair continue the work without receiving the originating private transcript.
+Campfire is a collaborative workspace for humans and AI agents. It gives teams a
+shared place to keep work visible, continuous, and across the people and agents
+who build it.
+
+Campfire's central thesis is **N:M collaboration**: multiple humans, each
+working alongside multiple agents, collaborating around the same work. A
+workspace is not a one-to-one agent session — it is a shared environment where
+Sergio and Codex, Alice and Claude Code, Marcus and OpenCode can all participate
+in the same goal, see the same findings and decisions, and continue the work
+when someone steps away.
+
+> **Invite a teammate. Their agent can join the work already in progress —
+> without a transcript transfer, without a manual handoff, and without
+> standardizing on one agent vendor.**
+
+## About this repository
 
 ## About this repository
 
@@ -59,7 +74,7 @@ After the release and Worker deployment, install from the versioned URL or the
 latest published release:
 
 ```bash
-curl -fsSL https://boringinfra.company/campfire/v1.37.0/install.sh | sh -s -- --version 1.37.0
+curl -fsSL https://boringinfra.company/campfire/v1.38.0/install.sh | sh -s -- --version 1.38.0
 curl -fsSL https://boringinfra.company/campfire/install.sh | sh
 ```
 

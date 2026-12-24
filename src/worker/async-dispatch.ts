@@ -5,7 +5,7 @@
  * method mapping over `AsyncCampfireService`. The acting actor still comes
  * from the resolved token, never from client-supplied actor ids.
  */
-import { Unauthorized, ValidationError } from "../domain/errors.js";
+import { Unauthorized, UnsupportedOperation, ValidationError } from "../domain/errors.js";
 import type { ContextBudget } from "../domain/context-policy.js";
 import type { ActorRef, ArtifactType, FindingEvidenceRelation, ParticipantRole } from "../domain/types.js";
 import { MESSAGE_REFERENCE_KINDS } from "../domain/types.js";
@@ -28,6 +28,8 @@ export const CAMPFIRE_HTTP_METHODS = [
   "recall_workspace",
   "get_memory_health",
   "get_workspace_attention",
+  "list_needs_you",
+  "list_workspace_presence",
   "project_handoff_packet",
   "list_decisions",
   "list_findings",
@@ -493,7 +495,7 @@ export async function dispatchCampfireMethodAsync(
   params: Record<string, unknown> = {},
 ): Promise<unknown> {
   if (!isCampfireHttpMethod(method)) {
-    throw new ValidationError(`Unknown method: ${method}`, { field: "method", method });
+    throw new UnsupportedOperation(`Unknown method: ${method}`, { field: "method", method });
   }
 
   switch (method) {
@@ -514,11 +516,18 @@ export async function dispatchCampfireMethodAsync(
         ...(workspaceId === undefined ? {} : { workspaceId }),
       });
     }
-    case "update_workspace":
+    case "update_workspace": {
+      const name = optionalStr(params, "name");
+      const status = optionalStr(params, "status");
+      if (name === undefined && status === undefined) {
+        throw new ValidationError("Provide a workspace name or status", { field: "name" });
+      }
       return await service.updateWorkspace(ctx, {
         workspaceId: str(params, "workspaceId"),
-        status: requireEnum(str(params, "status"), WORKSPACE_STATUSES, "status"),
+        ...(name === undefined ? {} : { name }),
+        ...(status === undefined ? {} : { status: requireEnum(status, WORKSPACE_STATUSES, "status") }),
       });
+    }
     case "get_workspace":
       return await service.getWorkspace(ctx, str(params, "workspaceId"));
     case "get_workspace_context": {
@@ -569,6 +578,16 @@ export async function dispatchCampfireMethodAsync(
       if (since !== undefined) input.since = since;
       return await service.getWorkspaceAttention(ctx, input);
     }
+    case "list_needs_you": {
+      const input: { limit?: number; cursor?: string } = {};
+      const limit = passthroughLimit(params);
+      if (limit !== undefined) input.limit = limit;
+      const cursor = passthroughCursor(params);
+      if (cursor !== undefined) input.cursor = cursor;
+      return await service.listNeedsYou(ctx, input);
+    }
+    case "list_workspace_presence":
+      return await service.listWorkspacePresence(ctx, { workspaceId: str(params, "workspaceId") });
     case "recall_workspace":
       return await service.recallWorkspace(ctx, recallReadInput(params));
     case "project_handoff_packet":
@@ -1035,7 +1054,7 @@ export async function dispatchCampfireMethodAsync(
     }
     default: {
       const exhaustive: never = method;
-      throw new ValidationError(`Unknown method: ${exhaustive}`, { field: "method" });
+      throw new UnsupportedOperation(`Unknown method: ${exhaustive}`, { field: "method" });
     }
   }
 }

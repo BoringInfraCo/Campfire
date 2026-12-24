@@ -102,9 +102,15 @@ Errors are JSON on stderr with `error.details.nextAction`.
 | `run_from_home_directory` | `cd "$HOME"` and run it again. |
 | `campfire_up` | This machine joined a shared workspace. Run `campfire start`. |
 
-## Desktop app
+## Campfire Desktop
 
-The Mac app is coming soon. There is no download yet, so do not offer one.
+Campfire Desktop is the flagship native collaborative workspace — a dedicated
+application where builders see the full picture: what changed, what matters,
+who is participating, and what needs attention.
+
+Campfire Desktop is being introduced as part of the next generation of
+Campfire. Check https://boringinfra.company/campfire for availability. Until
+then, the Campfire CLI is the supported way to use Campfire.
 
 ## Never
 

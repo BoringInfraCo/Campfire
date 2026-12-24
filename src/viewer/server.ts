@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installedCampfireVersion } from "../bootstrap/version.js";
 import { CampfireError, type CampfireErrorCode } from "../domain/errors.js";
+import { isCampfireHttpMethod } from "../http/dispatch.js";
 import { assertLocalDeviceProfile } from "../domain/session-runtime.js";
 import type { WorkspaceContext } from "../service/service.js";
 import { GENERATED_VIEW_CSP, renderGeneratedWorkspaceView } from "./generated-workspace-view.js";
@@ -56,6 +57,8 @@ export const VIEWER_READ_METHODS = [
   "get_agent_session_watch",
   // FAC-001 slice 3. Reads only. No propose, review, cancel, reserve, or receipt write.
   "get_workspace_attention",
+  "list_needs_you",
+  "list_workspace_presence",
   "get_action_proposal",
   // Workspace conversation. Reads only; the Viewer still refuses every write,
   // including add_message.
@@ -69,7 +72,7 @@ export type ViewerReadMethod = (typeof VIEWER_READ_METHODS)[number];
  * hosted catalog. A browser, a non-loopback bind and a remote backend are all
  * rejected before options.call.
  */
-export const VIEWER_DEVICE_METHODS = ["ensure_device_workspace", "observe_device_session"] as const;
+export const VIEWER_DEVICE_METHODS = ["ensure_device_workspace", "observe_device_session", "attach_device_session"] as const;
 
 export type ViewerDeviceMethod = (typeof VIEWER_DEVICE_METHODS)[number];
 
@@ -249,6 +252,8 @@ function statusFor(code: CampfireErrorCode, unauthenticated: boolean): number {
     return 401;
   }
   switch (code) {
+    case "UnsupportedOperation":
+      return 400;
     case "Unauthorized":
     case "ParticipantRequired":
       return 403;
@@ -343,7 +348,7 @@ export async function startCampfireViewer(options: ViewerServerOptions): Promise
         fail(res, 405, "ValidationError", "Method not allowed");
         return;
       }
-      writeJson(res, 200, { version: installedCampfireVersion() });
+      writeJson(res, 200, { version: installedCampfireVersion(), operations: [...VIEWER_READ_METHODS] });
       return;
     }
     const generated = /^\/generated\/workspaces\/([A-Za-z0-9_-]{1,128})$/.exec(path);
@@ -468,7 +473,11 @@ export async function startCampfireViewer(options: ViewerServerOptions): Promise
         throw error;
       }
     } else if (!isViewerReadMethod(method)) {
-      fail(res, 403, "Unauthorized", "Viewer is read-only");
+      if (!isCampfireHttpMethod(method)) {
+        fail(res, 400, "UnsupportedOperation", `Unknown method: ${method}`);
+      } else {
+        fail(res, 403, "Unauthorized", "Viewer is read-only");
+      }
       return;
     }
     if (parsed.params !== undefined && !isRecord(parsed.params)) {

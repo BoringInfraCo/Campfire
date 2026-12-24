@@ -853,6 +853,8 @@ describe("Sprint 008 orientation projection", () => {
       summary: "Adopt D1",
       reason: "proposed_decision_actionable",
       orientationHint: true,
+      basisDecisionId: p.actionable.id,
+      contributionHint: `Use accept_decision for decision ${p.actionable.id}`,
     });
 
     // Provenance summary covers the bounded window. This fixture is over the cap.
@@ -1186,6 +1188,7 @@ describe("Sprint 008 attention edge cases", () => {
       summary: "Oldest open",
       reason: "team_open_task",
       orientationHint: true,
+      contributionHint: `Use upsert_task for task ${oldest.id}`,
     });
   });
 
@@ -1205,8 +1208,153 @@ describe("Sprint 008 attention edge cases", () => {
       summary: "Decide now",
       reason: "proposed_decision_actionable",
       orientationHint: true,
+      basisDecisionId: decision.id,
+      contributionHint: `Use accept_decision for decision ${decision.id}`,
     });
     expect(context.suggestedNextAction.id).not.toBe(fallback.id);
+  });
+
+  it("suggests the oldest team_blocked_task when only another participant's blocked task exists", () => {
+    const workspace = service.createWorkspace(ctxHuman1, { teamId: "team_1", name: "TeamBlocked" });
+    inviteAndJoin(ctxHuman1, ctxHuman2, workspace.id, "member");
+    const blocked = service.createTask(ctxHuman1, {
+      workspaceId: workspace.id,
+      title: "Blocked for Grace",
+      assignee: HUMAN2,
+    });
+    service.updateTask(ctxHuman1, { taskId: blocked.id, status: "blocked" });
+    const open = service.createTask(ctxHuman1, { workspaceId: workspace.id, title: "Older open fallback" });
+
+    const context = service.getWorkspaceContext(ctxHuman1, workspace.id);
+    expect(context.needsYou).toEqual([]);
+    expect(context.suggestedNextAction).toEqual({
+      kind: "task",
+      id: blocked.id,
+      summary: "Blocked for Grace",
+      reason: "team_blocked_task",
+      orientationHint: true,
+      contributionHint: `Use upsert_task for task ${blocked.id}`,
+    });
+    expect(context.suggestedNextAction.id).not.toBe(open.id);
+  });
+
+  it("suggests the oldest in_progress task ahead of the oldest-open fallback", () => {
+    const workspace = service.createWorkspace(ctxHuman1, { teamId: "team_1", name: "InProgress" });
+    inviteAndJoin(ctxHuman1, ctxHuman2, workspace.id, "member");
+    service.createTask(ctxHuman1, { workspaceId: workspace.id, title: "Open first" });
+    const running = service.createTask(ctxHuman1, {
+      workspaceId: workspace.id,
+      title: "Running for Grace",
+      assignee: HUMAN2,
+    });
+    service.updateTask(ctxHuman1, { taskId: running.id, status: "in_progress" });
+
+    const context = service.getWorkspaceContext(ctxHuman1, workspace.id);
+    expect(context.suggestedNextAction).toMatchObject({
+      kind: "task",
+      id: running.id,
+      summary: "Running for Grace",
+      reason: "team_in_progress_task",
+      orientationHint: true,
+      contributionHint: `Use upsert_task for task ${running.id}`,
+    });
+  });
+
+  it("carries on-page decision basis, rationale, and evidence onto the suggested action", () => {
+    const workspace = service.createWorkspace(ctxHuman1, { teamId: "team_1", name: "Basis" });
+    const artifact = service.addArtifact(ctxHuman1, {
+      workspaceId: workspace.id,
+      type: "log",
+      title: "Evidence log",
+      uriOrPath: "fixtures/evidence.log",
+    });
+    const finding = service.addFinding(ctxHuman1, { workspaceId: workspace.id, summary: "Basis finding" });
+    service.citeFindingEvidence(ctxHuman1, {
+      findingId: finding.id,
+      artifactId: artifact.id,
+      relation: "supports",
+    });
+    const decision = service.addDecision(ctxHuman1, {
+      workspaceId: workspace.id,
+      summary: "Adopt the basis",
+      rationale: "The evidence log settles it.",
+    });
+    service.citeDecisionBasis(ctxHuman1, { decisionId: decision.id, findingId: finding.id });
+
+    const context = service.getWorkspaceContext(ctxHuman1, workspace.id);
+    expect(context.suggestedNextAction).toMatchObject({
+      kind: "decision",
+      id: decision.id,
+      reason: "proposed_decision_actionable",
+      basisDecisionId: decision.id,
+      basisRationale: "The evidence log settles it.",
+      evidenceArtifactIds: [artifact.id],
+      contributionHint: `Use accept_decision for decision ${decision.id}`,
+    });
+    expect(context.artifacts).toEqual([
+      expect.objectContaining({ id: artifact.id, accessibility: "local-path" }),
+    ]);
+    expect(context.slices.artifacts.items).toEqual([
+      expect.objectContaining({ id: artifact.id, accessibility: "local-path" }),
+    ]);
+  });
+
+  it("omits basis fields whose source records are off-page", () => {
+    const workspace = service.createWorkspace(ctxHuman1, { teamId: "team_1", name: "BasisOffPage" });
+    const artifact = service.addArtifact(ctxHuman1, {
+      workspaceId: workspace.id,
+      type: "log",
+      title: "Evidence log",
+      uriOrPath: "https://example.com/evidence.log",
+    });
+    const cited = service.addFinding(ctxHuman1, { workspaceId: workspace.id, summary: "Oldest basis finding" });
+    service.citeFindingEvidence(ctxHuman1, {
+      findingId: cited.id,
+      artifactId: artifact.id,
+      relation: "supports",
+    });
+    // Findings page is newest-first (limit 10): the cited oldest finding falls off-page.
+    for (let index = 0; index < 10; index += 1) {
+      service.addFinding(ctxHuman1, { workspaceId: workspace.id, summary: `Filler finding ${index}` });
+    }
+    const decision = service.addDecision(ctxHuman1, {
+      workspaceId: workspace.id,
+      summary: "Adopt off-page basis",
+    });
+    service.citeDecisionBasis(ctxHuman1, { decisionId: decision.id, findingId: cited.id });
+
+    const context = service.getWorkspaceContext(ctxHuman1, workspace.id);
+    expect(context.suggestedNextAction).toMatchObject({
+      kind: "decision",
+      id: decision.id,
+      basisDecisionId: decision.id,
+    });
+    expect(context.suggestedNextAction.basisRationale).toBeUndefined();
+    expect(context.suggestedNextAction.evidenceArtifactIds).toBeUndefined();
+    expect(context.artifacts).toEqual([
+      expect.objectContaining({ id: artifact.id, accessibility: "remote-url" }),
+    ]);
+  });
+
+  it("gives a viewer no team_blocked suggestion for the viewer's own demoted blocked task", () => {
+    const workspace = service.createWorkspace(ctxHuman1, { teamId: "team_1", name: "ViewerBlocked" });
+    inviteAndJoin(ctxHuman1, ctxHuman2, workspace.id, "viewer");
+    const blocked = service.createTask(ctxHuman1, {
+      workspaceId: workspace.id,
+      title: "Blocked mine as viewer",
+      assignee: HUMAN2,
+    });
+    service.updateTask(ctxHuman1, { taskId: blocked.id, status: "blocked" });
+
+    const context = service.getWorkspaceContext(ctxHuman2, workspace.id);
+    expect(context.needsYou).toEqual([]);
+    expect(context.needsAttention.map((item) => item.reason)).toEqual(["team_blocked_task"]);
+    expect(context.suggestedNextAction).toEqual({
+      kind: "none",
+      summary: "",
+      reason: "none",
+      orientationHint: true,
+    });
   });
 });
 

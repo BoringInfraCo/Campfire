@@ -19,6 +19,18 @@ import { projectAgentSessionWatch } from "../service/session-watch.js";
 import { clampWatchLimit, isShareActive, parseWatchAfter } from "../domain/session-watch.js";
 import { deriveSessionWatchState } from "../domain/session-watch.js";
 import {
+  attentionItemToInboxItem,
+  livePresencePeople,
+  pageNeedsYouInbox,
+  sharedSessionToInboxItem,
+  validateNeedsYouLimit,
+  type ListNeedsYouInput,
+  type ListWorkspacePresenceInput,
+  type NeedsYouInboxItem,
+  type NeedsYouInboxResult,
+  type WorkspacePresenceResult,
+} from "../service/needs-you-read.js";
+import {
   INSTRUCTION_ACCEPTED_TTL_MS,
   INSTRUCTION_PENDING_MAX,
   INSTRUCTION_RECENT_LIMIT,
@@ -243,6 +255,7 @@ import { InvitationAlreadyIssued, InvitationLimitReached,
   WorkspaceNotFound,
 } from "../domain/errors.js";
 import {
+  boundedDecisionRationale,
   decodeRecallCursor,
   prepareRecallQuery,
   projectHandoffPacket as fitHandoffPacket,
@@ -294,6 +307,8 @@ export interface AsyncCampfireService {
   getMemoryHealth(ctx: ActorContext, input: GetMemoryHealthInput): Promise<MemoryHealthResult>;
   /** FAC-001: authorized, read-only, deterministic attention cues (D1 twin; same pure core as SQLite). */
   getWorkspaceAttention(ctx: ActorContext, input: GetWorkspaceAttentionInput): Promise<AttentionResult>;
+  listNeedsYou(ctx: ActorContext, input?: ListNeedsYouInput): Promise<NeedsYouInboxResult>;
+  listWorkspacePresence(ctx: ActorContext, input: ListWorkspacePresenceInput): Promise<WorkspacePresenceResult>;
   projectHandoffPacket(ctx: ActorContext, input: ProjectHandoffPacketInput): Promise<CampfireHandoffPacket>;
   listDecisionsPage(ctx: ActorContext, input: ListWorkspaceObjectsInput): Promise<WorkspaceObjectPage<Decision>>;
   getDecisionInWorkspace(ctx: ActorContext, workspaceId: string, decisionId: string): Promise<Decision>;
@@ -1170,7 +1185,40 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
     needsYou: AttentionItem[],
     needsAttention: AttentionItem[],
     tasks: Task[],
+    caller: ActorRef,
+    decisions: readonly Decision[] = [],
+    findings: readonly Finding[] = [],
   ): SuggestedNextAction {
+    // Basis fields come only from the already-fetched pages: a cited finding
+    // that is off-page contributes no evidence ids, and nothing is fetched.
+    const decisionBasis = (decisionId: string): Pick<SuggestedNextAction, "basisDecisionId" | "basisRationale" | "evidenceArtifactIds"> => {
+      const decision = decisions.find((candidate) => candidate.id === decisionId);
+      if (decision === undefined) return {};
+      const findingsById = new Map(findings.map((finding) => [finding.id, finding]));
+      const evidenceArtifactIds: string[] = [];
+      for (const citation of decision.citations ?? []) {
+        const finding = findingsById.get(citation.findingId);
+        if (finding === undefined) continue;
+        for (const evidence of finding.evidence ?? []) {
+          if (!evidenceArtifactIds.includes(evidence.artifactId)) {
+            evidenceArtifactIds.push(evidence.artifactId);
+          }
+        }
+      }
+      const rationale = boundedDecisionRationale(decision.rationale).rationale;
+      return {
+        basisDecisionId: decision.id,
+        ...(rationale === undefined ? {} : { basisRationale: rationale }),
+        ...(evidenceArtifactIds.length === 0 ? {} : { evidenceArtifactIds }),
+      };
+    };
+    const taskHint = (taskId: string): Pick<SuggestedNextAction, "contributionHint"> => ({
+      contributionHint: `Use upsert_task for task ${taskId}`,
+    });
+    const decisionHint = (decisionId: string): Pick<SuggestedNextAction, "contributionHint"> => ({
+      contributionHint: `Use accept_decision for decision ${decisionId}`,
+    });
+
     const actionableDecision = needsYou.find(
       (item) => item.reason === "proposed_decision_actionable",
     );
@@ -1181,6 +1229,8 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: actionableDecision.summary,
         reason: "proposed_decision_actionable",
         orientationHint: true,
+        ...decisionBasis(actionableDecision.id),
+        ...decisionHint(actionableDecision.id),
       };
     }
     const assignedBlocked = needsYou.find((item) => item.reason === "assigned_blocked_task");
@@ -1191,6 +1241,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: assignedBlocked.summary,
         reason: "assigned_blocked_task",
         orientationHint: true,
+        ...taskHint(assignedBlocked.id),
       };
     }
     const assignedOpen = needsYou.find((item) => item.reason === "assigned_open_task");
@@ -1201,6 +1252,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: assignedOpen.summary,
         reason: "assigned_open_task",
         orientationHint: true,
+        ...taskHint(assignedOpen.id),
       };
     }
     const unassignedBlocked = needsAttention.find(
@@ -1213,6 +1265,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: unassignedBlocked.summary,
         reason: "unassigned_blocked_task",
         orientationHint: true,
+        ...taskHint(unassignedBlocked.id),
       };
     }
     const teamProposed = needsAttention.find((item) => item.reason === "team_proposed_decision");
@@ -1223,6 +1276,42 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: teamProposed.summary,
         reason: "team_proposed_decision",
         orientationHint: true,
+        ...decisionBasis(teamProposed.id),
+        ...decisionHint(teamProposed.id),
+      };
+    }
+    // Team rungs mirror the team_open_task fallback below: read from the
+    // already-authorized task page, never promoted into needsYou. A blocked
+    // task assigned to the caller (demoted for a viewer) is not a team rung.
+    const oldestTeamBlocked = [...tasks]
+      .filter(
+        (task) =>
+          task.status === "blocked" &&
+          task.assignee !== undefined &&
+          !isAssignedTo(caller, task.assignee),
+      )
+      .sort(compareByUpdatedThenId)[0];
+    if (oldestTeamBlocked !== undefined) {
+      return {
+        kind: "task",
+        id: oldestTeamBlocked.id,
+        summary: oldestTeamBlocked.title,
+        reason: "team_blocked_task",
+        orientationHint: true,
+        ...taskHint(oldestTeamBlocked.id),
+      };
+    }
+    const oldestInProgress = [...tasks]
+      .filter((task) => task.status === "in_progress")
+      .sort(compareByUpdatedThenId)[0];
+    if (oldestInProgress !== undefined) {
+      return {
+        kind: "task",
+        id: oldestInProgress.id,
+        summary: oldestInProgress.title,
+        reason: "team_in_progress_task",
+        orientationHint: true,
+        ...taskHint(oldestInProgress.id),
       };
     }
     const oldestOpen = [...tasks]
@@ -1235,6 +1324,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         summary: oldestOpen.title,
         reason: "team_open_task",
         orientationHint: true,
+        ...taskHint(oldestOpen.id),
       };
     }
     return { kind: "none", summary: "", reason: "none", orientationHint: true };
@@ -1245,6 +1335,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
     workspaceId: string,
     tasks: Task[],
     decisions: Decision[],
+    findings: readonly Finding[] = [],
   ): Promise<{
     needsYou: AttentionItem[];
     needsAttention: AttentionItem[];
@@ -1319,7 +1410,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
       needsYou,
       needsAttention,
       currentWork: { inProgressTasks, blockedTasks, acceptedDecisions: accepted },
-      suggestedNextAction: deriveSuggestedNextAction(needsYou, needsAttention, tasks),
+      suggestedNextAction: deriveSuggestedNextAction(needsYou, needsAttention, tasks, ctx.actor, decisions, findings),
     };
   }
 
@@ -1344,6 +1435,38 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
     const workspace = await store.getWorkspace(workspaceId);
     if (workspace === undefined) throw new WorkspaceNotFound(workspaceId);
     return workspace;
+  }
+
+  /** Same needsYou rules and ATT-001 coverage as getWorkspaceContext. */
+  async function orientationNeedsYou(ctx: ActorContext, workspaceId: string): Promise<{
+    needsYou: AttentionItem[];
+    completeUnderRules: boolean;
+  }> {
+    const budget = resolveContextBudget();
+    const decisionCounts = await store.countObjectsByStatus("decisions", workspaceId);
+    const acceptedCount = statusCount(decisionCounts, "accepted");
+    const proposedCount = statusCount(decisionCounts, "proposed");
+    const decisionLimits = decisionFetchLimits(budget.decisions, {
+      accepted: acceptedCount,
+      proposed: proposedCount,
+    });
+    const acceptedPage =
+      decisionLimits.accepted > 0
+        ? await store.pageDecisions(workspaceId, { limit: decisionLimits.accepted, statuses: ["accepted"] })
+        : { items: [], hasMore: false, total: 0 };
+    const proposedPage =
+      decisionLimits.proposed > 0
+        ? await store.pageDecisions(workspaceId, { limit: decisionLimits.proposed, statuses: ["proposed"] })
+        : { items: [], hasMore: false, total: 0 };
+    const decisionItems = await decorateDecisions([...acceptedPage.items, ...proposedPage.items].sort(compareDecisionKeyset));
+    const decisionTotal = acceptedCount + proposedCount;
+    const taskPage = await store.pageTasks(workspaceId, { limit: budget.tasks });
+    const taskTotal = await store.countTasks(workspaceId);
+    const orientation = await deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems);
+    return {
+      needsYou: orientation.needsYou,
+      completeUnderRules: decisionItems.length >= decisionTotal && taskPage.items.length >= taskTotal,
+    };
   }
 
   function assertRecipient(recipient: ProjectHandoffPacketInput["recipient"]): void {
@@ -1908,28 +2031,52 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
       if (workspace === undefined) {
         throw new WorkspaceNotFound(input.workspaceId);
       }
-      assertWorkspaceTransition(workspace.status, input.status);
+      const nextName = input.name?.trim();
+      if (input.name !== undefined && !nextName) {
+        throw new ValidationError("Workspace name must not be empty", { field: "name" });
+      }
+      if (nextName === undefined && input.status === undefined) {
+        throw new ValidationError("Provide a workspace name or status", { field: "name" });
+      }
+      if (input.status !== undefined) {
+        assertWorkspaceTransition(workspace.status, input.status);
+      }
       const now = clock();
       const onBehalfOf = await behalfOf(ctx, input.workspaceId);
       await store.transaction(async () => {
-        await store.updateWorkspace(input.workspaceId, { status: input.status, updatedAt: now });
+        await store.updateWorkspace(input.workspaceId, {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          updatedAt: now,
+        });
         const contributionId = await record(
           ctx,
           input.workspaceId,
           "update",
           "workspace",
           input.workspaceId,
-          { status: input.status },
+          {
+            ...(nextName !== undefined ? { name: nextName, previousName: workspace.name } : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+          },
           now,
         );
         await writeOutbox(ctx, {
-          mutation: { kind: "workspace.updated", from: workspace.status, to: input.status },
+          mutation: {
+            kind: "workspace.updated",
+            ...(input.status !== undefined ? { from: workspace.status, to: input.status } : {}),
+            ...(nextName !== undefined ? { name: nextName, previousName: workspace.name } : {}),
+          },
           occurredAt: now,
           workspaceId: input.workspaceId,
           subjectType: "workspace",
           subjectId: input.workspaceId,
-          summary: workspace.name,
-          data: { name: workspace.name, status: input.status, previousStatus: workspace.status },
+          summary: nextName ?? workspace.name,
+          data: {
+            name: nextName ?? workspace.name,
+            status: input.status ?? workspace.status,
+            previousStatus: workspace.status,
+          },
           contributionId,
           ...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
         });
@@ -2098,7 +2245,8 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         participantTotal = participants.length;
       }
       const goal = await store.getGoalForWorkspace(workspaceId);
-      const orientation = await deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems);
+      const decoratedFindings = await decorateFindings(findingPage.items);
+      const orientation = await deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems, decoratedFindings);
       const alignment = deriveRecordedAlignment(decisionItems, taskPage.items, {
         proposedDecisions: proposedCount,
         acceptedDecisions: acceptedCount,
@@ -2144,7 +2292,7 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
         orientationCursor,
         decisions: { items: decisionItems, total: decisionTotal, ...(decisionNext === undefined ? {} : { nextCursor: decisionNext }) },
         findings: {
-          items: await decorateFindings(findingPage.items),
+          items: decoratedFindings,
           total: findingTotal,
           ...(findingNext === undefined ? {} : { nextCursor: findingNext }),
         },
@@ -2363,6 +2511,72 @@ export function createAsyncCampfireService(options: AsyncCampfireServiceOptions)
           ? notRequestedCatchUp()
           : await readAttentionCatchUp(input.workspaceId, prepared.since, prepared.sinceToken as string, snapshotTip(snapshot));
       return attentionFromSnapshot(prepared, who, authority, observedAt, snapshot, catchUp);
+    },
+
+    async listNeedsYou(ctx: ActorContext, input: ListNeedsYouInput = {}): Promise<NeedsYouInboxResult> {
+      await authorizer.assertAllowed(ctx, "workspace:list");
+      const limit = validateNeedsYouLimit(input.limit);
+      const workspaces = await store.listWorkspacesForActor(ctx.actor);
+      const items: NeedsYouInboxItem[] = [];
+      let attentionIncomplete = false;
+      const now = clock();
+      for (const workspace of workspaces) {
+        await authorizer.assertAllowed(ctx, "workspace:read", workspace.id);
+        const orientation = await orientationNeedsYou(ctx, workspace.id);
+        if (!orientation.completeUnderRules) attentionIncomplete = true;
+        for (const item of orientation.needsYou) {
+          items.push(attentionItemToInboxItem(workspace.id, workspace.name, item));
+        }
+        const sharedIds = [...(await store.listActiveAgentSessionShareIds(workspace.id))].sort();
+        for (const sessionId of sharedIds) {
+          const session = await store.getAgentSession(sessionId);
+          if (session === undefined || session.workspaceId !== workspace.id) continue;
+          const report = await store.getAgentSessionRuntime(session.id);
+          const watchState = deriveSessionWatchState({ endedAt: session.endedAt, report, now });
+          const task = session.taskId === undefined ? undefined : await store.getTask(session.taskId);
+          const summary =
+            task !== undefined && task.workspaceId === workspace.id
+              ? task.title
+              : ((await store.getAgent(session.agentId))?.name ?? session.agentId);
+          items.push(
+            sharedSessionToInboxItem({
+              workspaceId: workspace.id,
+              workspaceName: workspace.name,
+              sessionId: session.id,
+              summary,
+              watchState,
+            }),
+          );
+        }
+      }
+      return pageNeedsYouInbox({
+        items,
+        limit,
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        actorType: ctx.actor.actorType,
+        actorId: ctx.actor.actorId,
+        workspacesRead: workspaces.length,
+        attentionIncomplete,
+      });
+    },
+
+    async listWorkspacePresence(ctx: ActorContext, input: ListWorkspacePresenceInput): Promise<WorkspacePresenceResult> {
+      const workspace = await requireReadableWorkspace(ctx, input.workspaceId);
+      const now = clock();
+      const rows: Array<{ actorId: string; name: string; sessionId: string; watchState: ReturnType<typeof deriveSessionWatchState> }> = [];
+      for (const sessionId of await store.listActiveAgentSessionShareIds(workspace.id)) {
+        const session = await store.getAgentSession(sessionId);
+        if (session === undefined || session.workspaceId !== workspace.id) continue;
+        const report = await store.getAgentSessionRuntime(session.id);
+        const watchState = deriveSessionWatchState({ endedAt: session.endedAt, report, now });
+        rows.push({
+          actorId: session.humanId,
+          name: (await store.getHuman(session.humanId))?.displayName ?? session.humanId,
+          sessionId: session.id,
+          watchState,
+        });
+      }
+      return { workspaceId: workspace.id, people: livePresencePeople(rows) };
     },
 
     async recallWorkspace(ctx: ActorContext, input: RecallWorkspaceInput): Promise<WorkspaceRecall> {

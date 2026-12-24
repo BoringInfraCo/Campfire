@@ -23,6 +23,8 @@ import {
   readCampfireSessionId,
   readCampfireUrl,
   readHarness,
+  readMcpReadOnly,
+  readMcpToolsets,
   resolveServerIdentity,
 } from "./context.js";
 import type { ServerIdentity } from "./context.js";
@@ -101,6 +103,12 @@ export async function startStdioServer(
   const url = readCampfireUrl(env);
   const token = readCampfireToken(env, argv);
   const withPlaybook = playbookEnabled(env, argv);
+  const mcpReadOnly = readMcpReadOnly(env, argv);
+  const mcpToolsets = readMcpToolsets(env, argv);
+  const scoping = {
+    ...(mcpReadOnly ? { readOnly: true } : {}),
+    ...(mcpToolsets === undefined ? {} : { toolsets: mcpToolsets }),
+  };
 
   if (url !== undefined) {
     if (token === undefined) {
@@ -113,6 +121,7 @@ export async function startStdioServer(
       const server = createCampfireMcpServer({
         unavailable: { message: startup.down.message, details: startup.down.details },
         playbookEnabled: withPlaybook,
+        ...scoping,
       });
       const transport = new StdioServerTransport();
       let closed = false;
@@ -139,7 +148,7 @@ export async function startStdioServer(
         `[campfire] agent ${resolved.ctx.actor.actorId} is not ready for workspace writes; use register_agent_session`,
       );
     }
-    const server = createCampfireMcpServer({ remote: { url, token }, identity: resolved, playbookEnabled: withPlaybook });
+    const server = createCampfireMcpServer({ remote: { url, token }, identity: resolved, playbookEnabled: withPlaybook, ...scoping });
     const transport = new StdioServerTransport();
 
     let closed = false;
@@ -186,6 +195,7 @@ export async function startStdioServer(
     service: runtime.service,
     identity: resolved,
     playbookEnabled: withPlaybook,
+    ...scoping,
     databasePath: runtime.config.databasePath,
   });
   const transport = new StdioServerTransport();

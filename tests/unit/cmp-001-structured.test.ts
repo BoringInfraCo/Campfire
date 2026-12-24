@@ -1,6 +1,8 @@
 /**
- * CMP-001 slice A: the eight read tools return structuredContent equal to the
- * unchanged text block; errors stay text-only; other tools are untouched.
+ * CMP-001 slice A (post-collapse): the five structured read tools return
+ * structuredContent equal to the text block; no tool advertises a
+ * title or outputSchema; every tool carries explicit annotations; errors
+ * stay text-only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -23,13 +25,22 @@ const AGENT: ServerIdentity = {
 const TOOLS = [
   "get_workspace_context",
   "get_workspace_changes",
-  "list_tasks",
-  "get_task",
+  "get_workspace_attention",
   "get_memory_health",
-  "get_decision",
-  "get_finding",
-  "get_artifact",
+  "get_record",
 ] as const;
+const READ_TOOLS = new Set([
+  "list_workspaces",
+  "whoami",
+  "get_workspace_context",
+  "get_workspace_changes",
+  "recall_workspace",
+  "list_records",
+  "get_record",
+  "get_activity",
+  "get_workspace_attention",
+  "get_memory_health",
+]);
 
 type Raw = { isError?: boolean; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
 let service: CampfireService;
@@ -74,11 +85,11 @@ function seedRecords(): void {
 }
 
 async function argsFor(): Promise<Record<(typeof TOOLS)[number], Record<string, unknown>>> {
-  const ids = async (tool: string, key: string) => {
-    const raw = await call(tool, { workspaceId: WS });
+  const ids = async (kind: string) => {
+    const raw = await call("list_records", { workspaceId: WS, kind });
     const json = JSON.parse(raw.content![0]!.text!);
-    const list = (json.items ?? json[key] ?? []) as Array<{ id: string }>;
-    if (list[0] === undefined) throw new Error(`${tool}: ${raw.content![0]!.text!.slice(0, 300)}`);
+    const list = (json.items ?? []) as Array<{ id: string }>;
+    if (list[0] === undefined) throw new Error(`list_records ${kind}: ${raw.content![0]!.text!.slice(0, 300)}`);
     return list[0].id;
   };
   const ctx = await call("get_workspace_context", { workspaceId: WS });
@@ -86,17 +97,14 @@ async function argsFor(): Promise<Record<(typeof TOOLS)[number], Record<string, 
   return {
     get_workspace_context: { workspaceId: WS },
     get_workspace_changes: { workspaceId: WS, after: orient.orientationCursor },
-    list_tasks: { workspaceId: WS },
-    get_task: { workspaceId: WS, taskId: await ids("list_tasks", "tasks") },
+    get_workspace_attention: { workspaceId: WS },
     get_memory_health: { workspaceId: WS },
-    get_decision: { workspaceId: WS, decisionId: await ids("list_decisions", "decisions") },
-    get_finding: { workspaceId: WS, findingId: await ids("list_findings", "findings") },
-    get_artifact: { workspaceId: WS, artifactId: await ids("list_artifacts", "artifacts") },
+    get_record: { workspaceId: WS, kind: "task", id: await ids("task") },
   };
 }
 
 describe("CMP-001 slice A", () => {
-  it("returns structuredContent equal to the unchanged text for the eight read tools", async () => {
+  it("returns structuredContent equal to the text block for the five structured reads", async () => {
     seedRecords();
     const args = await argsFor();
     for (const name of TOOLS) {
@@ -109,40 +117,31 @@ describe("CMP-001 slice A", () => {
     }
   });
 
-  it("lists titles, output schemas, and explicit read-only annotations for the eight tools only", async () => {
+  it("advertises no title or outputSchema on any tool, and annotates every tool by read/write kind", async () => {
     const { tools } = await client.listTools();
-    for (const name of TOOLS) {
-      const tool = tools.find((t) => t.name === name)!;
-      expect(tool.title, name).toBeTruthy();
-      expect(tool.outputSchema, name).toBeTruthy();
-      expect(tool.annotations, name).toEqual({
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      });
-    }
-    // FAC-001 (F11, A2.11): get_workspace_attention carries a title and the read-only
-    // annotations but deliberately NO outputSchema (size ceiling). Carve-out is explicit.
-    const attention = tools.find((t) => t.name === "get_workspace_attention")!;
-    expect(attention.title).toBeTruthy();
-    expect(attention.outputSchema).toBeUndefined();
-    expect(attention.annotations).toEqual({
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    });
-    for (const tool of tools.filter(
-      (t) => !(TOOLS as readonly string[]).includes(t.name) && t.name !== "get_workspace_attention",
-    )) {
-      expect(tool.annotations, tool.name).toBeUndefined();
+    for (const tool of tools) {
+      expect(tool.title, tool.name).toBeUndefined();
       expect(tool.outputSchema, tool.name).toBeUndefined();
+      if (READ_TOOLS.has(tool.name)) {
+        expect(tool.annotations, tool.name).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+      } else {
+        expect(tool.annotations, tool.name).toEqual({
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        });
+      }
     }
-    expect(tools).toHaveLength(48);
+    expect(tools).toHaveLength(24);
   });
 
-  it("performs no write: the eight read tools leave contributions unchanged", async () => {
+  it("performs no write: the five structured reads leave contributions unchanged", async () => {
     seedRecords();
     const args = await argsFor();
     const before = storeRef.countObjects("contributions", WS);
@@ -151,7 +150,7 @@ describe("CMP-001 slice A", () => {
   });
 
   it("leaves other tools and typed errors text-only", async () => {
-    const other = await call("list_decisions", { workspaceId: WS });
+    const other = await call("list_records", { workspaceId: WS, kind: "decision" });
     expect(other.structuredContent).toBeUndefined();
     const denied = await call("get_memory_health", { workspaceId: "ws_missing" });
     expect(denied.isError).toBe(true);

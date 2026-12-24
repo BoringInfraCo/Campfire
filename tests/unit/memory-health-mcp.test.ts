@@ -123,9 +123,13 @@ describe("MCP get_memory_health", () => {
     });
   });
 
-  it("preserves typed validation errors", async () => {
-    const bad = await call("get_memory_health", { workspaceId: BILLING, reason: "bogus" });
-    expect(bad.isError).toBe(true);
-    expect(bad.json.error).toBe("ValidationError");
+  it("rejects an unknown reason at the strict enum schema boundary", async () => {
+    const raw = (await client.callTool({
+      name: "get_memory_health",
+      arguments: { workspaceId: BILLING, reason: "bogus" },
+    })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+    expect(raw.isError).toBe(true);
+    const text = raw.content?.find((part) => part.type === "text")?.text ?? "";
+    expect(text).toMatch(/32602/);
   });
 });

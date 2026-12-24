@@ -22,6 +22,7 @@
         </div>
         <div class="header-tools">
           <span id="whoami"></span>
+          <span id="presence-chip" class="presence-chip" hidden></span>
           <button type="button" id="density" aria-pressed="false">Density</button>
           <a id="generated-view-link" class="generated-view-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open workspace snapshot ↗</a>
         </div>
@@ -52,12 +53,13 @@
               <button type="button" id="section-sources" class="section-btn" data-section="sources" aria-pressed="false">Sources</button>
               <button type="button" id="section-people" class="section-btn" data-section="people" aria-pressed="false">People &amp; Agents</button>
               <button type="button" id="section-changes" class="section-btn" data-section="changes" aria-pressed="false">Activity</button>
+              <button type="button" id="section-sessions" class="section-btn" data-section="sessions" aria-pressed="false">Sessions</button>
             </nav>
           </div>
           <div class="rail-bottom">
             <div id="recorded-counts"></div>
             <div id="people"></div>
-            <p class="rail-caveat">Registered relationships only. Presence and running sessions are not inferred.</p>
+            <p class="rail-caveat">Registered relationships only. Presence appears only when a shared session is live.</p>
           </div>
         </aside>
         <main id="stage" data-section="overview" data-layer="list">
@@ -84,7 +86,7 @@
             <section class="panel" id="needs-you-panel" aria-labelledby="needs-you-title">
               <h2 class="panel-title" id="needs-you-title">Needs You</h2>
               <div id="needs-you" class="panel-body" data-key-list="attention" tabindex="0"></div>
-              <p class="panel-note">Recorded assignment is a record, not a permission: it does not grant or deny a write; workspace authorization still decides what a participant may update.</p>
+              <p class="panel-note">Needs You lists recorded attention items and shared sessions. It does not show transcripts.</p>
             </section>
             <section class="panel" id="needs-attention-panel" aria-labelledby="needs-attention-title">
               <h2 class="panel-title" id="needs-attention-title">Needs Attention</h2>
@@ -150,6 +152,15 @@
           </section>
           <section id="stream" class="stream" aria-label="Workstream" data-key-list="changes" tabindex="0"></section>
         </div>
+        <div class="section-body" data-section-body="sessions">
+          <section class="panel" id="sessions-panel" aria-labelledby="sessions-title">
+            <h2 class="panel-title" id="sessions-title">Sessions</h2>
+            <p id="sessions-coverage" class="coverage"></p>
+            <p id="sessions-notice" class="panel-note session-notice" role="status" hidden></p>
+            <div id="sessions-list" class="panel-body"></div>
+            <p class="panel-note">Observed sessions are title and state only. This Viewer does not show transcripts, prompts, terminal text, or folder paths. Sharing stays opt-in.</p>
+          </section>
+        </div>
         </div>
       </div>
       <aside id="detail-pane" aria-label="Selected record">
@@ -183,6 +194,31 @@
         var t = new URLSearchParams(window.location.search).get("theme");
         if (t === "campfire" || t === "fx") {
           document.documentElement.dataset.theme = t;
+        }
+      } catch (e) {}
+      try {
+        var hash = String(window.location.hash || "").replace(/^#/, "").toLowerCase();
+        var section = hash === "needs-you" || hash === "needs_you" ? "attention" : hash;
+        var allowed = { overview: 1, attention: 1, work: 1, decisions: 1, sources: 1, people: 1, changes: 1, sessions: 1 };
+        if (allowed[section]) {
+          var stage = document.getElementById("stage");
+          if (stage) stage.setAttribute("data-section", section);
+          var heading = document.getElementById("section-heading");
+          var labels = {
+            overview: "Overview",
+            attention: "Needs You",
+            work: "Work",
+            decisions: "Decisions",
+            sources: "Sources",
+            people: "People & Agents",
+            changes: "Activity",
+            sessions: "Sessions"
+          };
+          if (heading && labels[section]) heading.textContent = labels[section];
+          var buttons = document.querySelectorAll("#sections button[data-section]");
+          for (var i = 0; i < buttons.length; i += 1) {
+            buttons[i].setAttribute("aria-pressed", buttons[i].getAttribute("data-section") === section ? "true" : "false");
+          }
         }
       } catch (e) {}
     </script>

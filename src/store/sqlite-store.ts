@@ -929,6 +929,19 @@ function createSqliteStore(db: Database.Database): CampfireStore {
       );
     },
 
+    attachAgentSession(id, patch) {
+      db.prepare("UPDATE agent_sessions SET workspace_id = ?, task_id = ? WHERE id = ?").run(
+        patch.workspaceId,
+        patch.taskId ?? null,
+        id,
+      );
+      db.prepare("UPDATE agent_session_runtime_reports SET workspace_id = ?, task_id = ? WHERE session_id = ?").run(
+        patch.workspaceId,
+        patch.taskId ?? null,
+        id,
+      );
+    },
+
     endAgentSession(id, endedAt) {
       db.prepare("UPDATE agent_sessions SET ended_at = ? WHERE id = ?").run(endedAt, id);
     },
@@ -1006,6 +1019,7 @@ function createSqliteStore(db: Database.Database): CampfireStore {
         `INSERT INTO agent_session_shares (session_id, workspace_id, shared_by, shared_at, revoked_at)
          VALUES (?, ?, ?, ?, NULL)
          ON CONFLICT(session_id) DO UPDATE SET
+           workspace_id = excluded.workspace_id,
            shared_by = excluded.shared_by, shared_at = excluded.shared_at, revoked_at = NULL
          WHERE agent_session_shares.revoked_at IS NOT NULL`,
       ).run(share.sessionId, share.workspaceId, share.sharedBy, share.sharedAt);

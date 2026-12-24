@@ -34,6 +34,7 @@ const VIEWER_WRITE_OPERATIONS: ReadonlySet<Operation> = new Set<Operation>([
   "action:reserve",
   "action:report",
   "session:report",
+  "session:attach",
   // SES-001 A3: a viewer-role human may watch but never instruct or hand off control.
   "session:instruct",
   "session:control",
@@ -140,6 +141,10 @@ async function evaluate(
   if (operation === "session:share" && actor.actorType !== "human") {
     // A2 section 20.3: sharing is the owning human's decision; an agent cannot make it.
     throw new Unauthorized("Only the owning human may share or unshare an agent session");
+  }
+
+  if (operation === "session:attach" && actor.actorType !== "human") {
+    throw new Unauthorized("Only the owning human may attach an observed agent session");
   }
 
   if (operation === "session:register" || operation === "session:report") {

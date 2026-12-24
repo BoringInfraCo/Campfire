@@ -25,11 +25,13 @@ export const CLI_COMMAND_NAMES = [
   "recall",
   "memory-health",
   "attention",
+  "needs-you",
   "handoff-packet",
   "findings",
   "tasks",
   "artifacts",
   "actions",
+  "github",
   "changes",
   "inspect",
   "capabilities",
@@ -408,6 +410,17 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
       "Read-only. It does not write a contribution or search another workspace.",
     ] },
   ),
+  "needs-you": spec(
+    "needs-you",
+    "workspace",
+    "List the cross-workspace Needs you inbox as JSON.",
+    "campfire needs-you [--limit <1..100>] [--cursor <opaque>] [--output json]",
+    { ...READ, workspaceScoped: false, outputModes: JSON_ONLY, alwaysJson: true, related: ["attention", "context", "list"], notes: [
+      "Includes orientation needsYou items from workspaces the actor can read, plus shared sessions the actor may watch.",
+      "Unshared sessions never appear. The default limit is 25 and the maximum is 100.",
+      "Read-only. JSON output only.",
+    ] },
+  ),
   "handoff-packet": spec(
     "handoff-packet",
     "workspace",
@@ -449,6 +462,25 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "campfire artifacts [workspace] [--limit <n>] [--cursor <opaque>] [--output auto|human|json]",
     { ...READ, workspaceScoped: true, related: ["context", "inspect"], notes: [
       "Bounded page. Pass the returned cursor to continue the list.",
+    ] },
+  ),
+  github: spec(
+    "github",
+    "workspace",
+    "Read the local GitHub login and a workspace repository's pull requests and checks.",
+    "campfire github status|repo|connect-repo|disconnect-repo|pulls|checks [--output auto|human|json]",
+    { ...WRITE, workspaceScoped: true, related: ["artifacts", "add-artifact"], variants: [
+      { selector: "status", usage: "campfire github status [--output auto|human|json]", mutates: false, outputModes: DUAL },
+      { selector: "repo", usage: "campfire github repo --workspace <id> [--output auto|human|json]", mutates: false, outputModes: DUAL },
+      { selector: "connect-repo", usage: "campfire github connect-repo --workspace <id> --repo owner/name [--output auto|human|json]", mutates: true, outputModes: DUAL },
+      { selector: "disconnect-repo", usage: "campfire github disconnect-repo --workspace <id> [--output auto|human|json]", mutates: true, outputModes: DUAL },
+      { selector: "pulls", usage: "campfire github pulls --workspace <id> [--output auto|human|json]", mutates: false, outputModes: DUAL },
+      { selector: "checks", usage: "campfire github checks --workspace <id> [--pr <n>] [--output auto|human|json]", mutates: false, outputModes: DUAL },
+    ], notes: [
+      "Uses the GitHub CLI login already on this Mac. Campfire never stores or prints a GitHub token.",
+      "connect-repo stores only the workspace id, owner/name, GitHub repository id, and default branch.",
+      "This read path does not create pull requests, clone repositories, post comments, or retry workflows.",
+      "The signed workflow_run ingress stays separate and still never calls GitHub.",
     ] },
   ),
   actions: spec(
@@ -604,8 +636,8 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
   "update-workspace": spec(
     "update-workspace",
     "admin",
-    "Change a workspace lifecycle status.",
-    "campfire update-workspace <workspaceId> --status active|completed|archived",
+    "Rename a workspace or change its lifecycle status.",
+    "campfire update-workspace <workspaceId> [--name <name>] [--status active|completed|archived]",
     { ...WRITE, workspaceScoped: true, outputModes: JSON_ONLY, alwaysJson: true },
   ),
   "create-goal": spec(
@@ -947,7 +979,7 @@ const GLOBAL_NOTES = [
   "  human restores the text rendering. Explicit JSON prints exactly one compact",
   "  JSON value on stdout: no wordmark, color, spinner, or progress prose. A",
   "  failure prints {\"error\":{\"code\",\"message\"[,\"details\"]}[,\"next\":[]]}",
-  "  on stderr and exits 1. CAMPFIRE_OUTPUT sets the default mode.",
+  "  on stderr and exits 2 on usage errors, 1 otherwise. CAMPFIRE_OUTPUT sets the default mode.",
   "  These commands always print JSON: whoami, list, init, seed, bootstrap, and",
   "  every create/add/update/accept/issue/revoke/invite/join command.",
   "  help stays text, mcp speaks MCP JSON-RPC on stdio, and serve/view keep their",

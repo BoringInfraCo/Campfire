@@ -131,6 +131,8 @@ function statusFor(code: CampfireErrorCode, unauthenticated: boolean): number {
     return 401;
   }
   switch (code) {
+    case "UnsupportedOperation":
+      return 400;
     case "RateLimited":
       return 429;
     case "Unauthorized":

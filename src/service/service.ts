@@ -20,7 +20,14 @@ import type { ChangeSummary, ContextBudget, ContextSlice } from "../domain/conte
 import type { MemoryHealthResult } from "../domain/memory-health.js";
 import type { GetMemoryHealthInput } from "./memory-health-read.js";
 import type { AttentionResult, GetWorkspaceAttentionInput } from "../domain/attention.js";
+import type {
+  ListNeedsYouInput,
+  ListWorkspacePresenceInput,
+  NeedsYouInboxResult,
+  WorkspacePresenceResult,
+} from "./needs-you-read.js";
 import type { CampfireHandoffPacket, WorkspaceRecall } from "../domain/recall.js";
+import type { ArtifactReferenceAccessibility } from "../domain/artifacts.js";
 import type {
   ActorRef,
   ActorType,
@@ -65,7 +72,8 @@ export interface CreatedWorkspace extends Workspace {
 
 export interface UpdateWorkspaceInput {
   workspaceId: string;
-  status: WorkspaceStatus;
+  name?: string;
+  status?: WorkspaceStatus;
 }
 
 export interface JoinWorkspaceInput {
@@ -122,6 +130,18 @@ export interface ObserveDeviceSessionResult {
   folderName?: string;
 }
 
+export interface AttachDeviceSessionInput {
+  sessionId: string;
+  workspaceId: string;
+  taskId?: string;
+}
+
+export interface AttachDeviceSessionResult {
+  sessionId: string;
+  workspaceId: string;
+  taskId?: string;
+}
+
 export interface ListedAgentSession {
   id: string;
   workspaceId: string;
@@ -142,6 +162,8 @@ export interface ListedAgentSession {
   failureKind?: string;
   sharedContributionCount: number;
   newestContributionPosition?: number;
+  /** True for a locally observed device session; its external key and folder stay hidden. */
+  observed: boolean;
   /** SES-001 A2: the owner offers a watch view of this session. */
   shared: boolean;
 }
@@ -589,6 +611,7 @@ export type AttentionReason =
   | "team_proposed_decision"
   | "unassigned_blocked_task"
   | "team_blocked_task"
+  | "team_in_progress_task"
   | "team_open_task"
   | "accepted_decision_needs_review";
 
@@ -640,6 +663,19 @@ export interface SuggestedNextAction {
   summary: string;
   reason: AttentionReason | "none";
   orientationHint: true;
+  /** Decision the hint rests on, when that decision is on the returned page. */
+  basisDecisionId?: string;
+  /** Bounded rationale of the basis decision, truncated by the shared bound. */
+  basisRationale?: string;
+  /** Evidence artifacts of on-page cited findings only; never fetched extra. */
+  evidenceArtifactIds?: string[];
+  /** Deterministic contribution template naming the existing MCP tool to use. */
+  contributionHint?: string;
+}
+
+/** Artifact as projected in orientation: the stored record plus its reference accessibility. */
+export interface OrientationArtifact extends Artifact {
+  accessibility: ArtifactReferenceAccessibility;
 }
 
 export type RecordedAlignmentStatus = "open" | "established" | "unspecified";
@@ -686,7 +722,7 @@ export interface WorkspaceContext {
     findings: ContextSlice<Finding>;
     tasks: ContextSlice<Task>;
     blockers: ContextSlice<Task>;
-    artifacts: ContextSlice<Artifact>;
+    artifacts: ContextSlice<OrientationArtifact>;
     recentChanges: ContextSlice<ChangeSummary>;
   };
   budget: ContextBudget;
@@ -700,7 +736,7 @@ export interface WorkspaceContext {
   supersededDecisions: SupersededDecisionSummary[];
   openTasks: Task[];
   findings: Finding[];
-  artifacts: Artifact[];
+  artifacts: OrientationArtifact[];
   /** Most recent contributions, chronological, capped at ORIENTATION_PROVENANCE_LIMIT. */
   provenance: Contribution[];
   provenanceTotal: number;
@@ -976,6 +1012,10 @@ export interface CampfireService {
   getMemoryHealth(ctx: ActorContext, input: GetMemoryHealthInput): MemoryHealthResult;
   /** FAC-001: authorized, read-only, deterministic attention cues with coverage and catch-up. */
   getWorkspaceAttention(ctx: ActorContext, input: GetWorkspaceAttentionInput): AttentionResult;
+  /** Cross-workspace Needs you inbox: orientation needsYou plus shared sessions the actor may watch. */
+  listNeedsYou(ctx: ActorContext, input?: ListNeedsYouInput): NeedsYouInboxResult;
+  /** Live presence: human owners of shared sessions whose Core watchState is live. */
+  listWorkspacePresence(ctx: ActorContext, input: ListWorkspacePresenceInput): WorkspacePresenceResult;
   /**
    * Authorized projection of one recall plus orientation anchors.
    * The caller writes the private file. This method does not.
@@ -1003,6 +1043,7 @@ export interface CampfireService {
   ensureDeviceWorkspace(ctx: ActorContext, input: Record<string, never> | object): EnsureDeviceWorkspaceResult;
   observeDeviceSession(ctx: ActorContext, input: ObserveDeviceSessionInput): ObserveDeviceSessionResult;
   reportAgentSessionRuntime(ctx: ActorContext, input: ReportAgentSessionRuntimeInput): AgentSessionRuntimeReport;
+  attachDeviceSession(ctx: ActorContext, input: AttachDeviceSessionInput): AttachDeviceSessionResult;
   listAgentSessions(ctx: ActorContext, input: ListAgentSessionsInput): AgentSessionListPage;
   endAgentSession(ctx: ActorContext, sessionId: string): void;
   shareAgentSession(ctx: ActorContext, input: ShareAgentSessionInput): AgentSessionShareResult;

@@ -405,7 +405,7 @@ describe("sprint-012 workspace closure", () => {
     expect(fresh.createdAt.length).toBeGreaterThan(0);
   });
 
-  it("exposes lifecycle boundaries in the MCP update_workspace description", async () => {
+  it("exposes lifecycle boundaries in the MCP manage_workspace description", async () => {
     const server = createCampfireMcpServer({
       service,
       identity: { ctx: { actor: CODEX_AGENT }, harness: "codex" },
@@ -416,7 +416,7 @@ describe("sprint-012 workspace closure", () => {
     try {
       const listed = await client.listTools();
       const byName = new Map(listed.tools.map((tool) => [tool.name, (tool.description ?? "").toLowerCase()]));
-      const updateWorkspace = byName.get("update_workspace") ?? "";
+      const updateWorkspace = byName.get("manage_workspace") ?? "";
       expect(updateWorkspace).toContain("completed");
       expect(updateWorkspace).toContain("archived");
       expect(updateWorkspace).toContain("preserves");

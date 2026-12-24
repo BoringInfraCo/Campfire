@@ -274,6 +274,7 @@ function seedAt(databasePath: string): Record<string, unknown> {
       summary: "Earlier blocked work 01",
       reason: "unassigned_blocked_task",
       orientationHint: true,
+      contributionHint: "Use upsert_task for task task_cap001_b01",
     }, "suggested next action");
     assertEqual(
       context.slices.blockers.nextCursor,

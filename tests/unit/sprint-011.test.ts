@@ -378,7 +378,7 @@ describe("sprint-011 natural contribution", () => {
       expect(accept).toContain("never");
       expect(accept).toContain("automatic");
 
-      const updateTask = byName.get("update_task") ?? "";
+      const updateTask = byName.get("upsert_task") ?? "";
       expect(updateTask).toContain("truthful");
       expect(updateTask).toContain("current");
       expect(updateTask).toContain("completed only when");
@@ -387,7 +387,7 @@ describe("sprint-011 natural contribution", () => {
       expect(artifact).toContain("reference");
       expect(artifact.includes("secret") || artifact.includes("private")).toBe(true);
 
-      const goal = byName.get("update_goal") ?? "";
+      const goal = byName.get("upsert_goal") ?? "";
       expect(goal).toContain("only when");
       expect(goal).toContain("changed");
       expect(goal).toContain("narrate progress");

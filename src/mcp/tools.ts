@@ -1,36 +1,32 @@
 /**
- * Campfire MCP tools.
+ * Campfire MCP tools (collapsed tree, audit 2026-12-18 section 2).
  *
  * Every handler is deliberately thin: it maps validated input to an
  * application-service call (or an HTTP /v1/call) and serializes the result.
- * Business logic lives in the service, not here (AGENTS.md invariant 7). The
- * actor identity is bound at server construction; no tool accepts an acting
- * actor id.
+ * Business logic lives in the service, not here. The actor identity is bound
+ * at server construction; no tool accepts an acting actor id.
+ *
+ * Input schemas are strict flat objects: unknown keys (including secret-like
+ * names) fail at the SDK layer before any backend call. Mode tools
+ * (`action` field) share one flat schema of optional fields plus per-action
+ * validation in the handler that rejects missing required fields and fields
+ * belonging to sibling actions before invoking the service.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { CampfireError, ValidationError } from "../domain/errors.js";
 import { FINDING_EVIDENCE_RELATIONS } from "../domain/types.js";
+import { MEMORY_HEALTH_REASONS } from "../domain/memory-health.js";
 import { campfireHttpCall, hostedIdentityError, hostedPreflightError } from "../http/client.js";
 import { dispatchCampfireMethod } from "../http/dispatch.js";
 import { assertLocalWritesAllowed, isPublicationBlockedMethod } from "../publication/state.js";
-import { getReadRecipe, searchCapabilities } from "../catalog/capability-search.js";
 import { getPlaybook } from "../playbooks/index.js";
 import type { ActorContext } from "../service/authorization.js";
 import type { CampfireService } from "../service/service.js";
 import { reportActivated, reportActive, telemetryInBackground } from "../telemetry/report.js";
-import type { ServerIdentity } from "./context.js";
-import { SESSION_INSTRUCTIONS } from "./instructions.js";
-import { getMemoryHealthOutputObject } from "./schemas/memory-health.js";
-import { getWorkspaceChangesSchema, getWorkspaceContextSchema } from "./schemas/orientation.js";
-import {
-  getArtifactOutputSchema,
-  getDecisionOutputSchema,
-  getFindingOutputSchema,
-  getTaskOutputSchema,
-  listTasksOutputSchema,
-} from "./schemas/records.js";
+import { MCP_TOOLSET_NAMES, type McpToolsetName, type ServerIdentity } from "./context.js";
+import { buildSessionInstructions } from "./instructions.js";
 
 export interface CampfireMcpOptions {
   service?: CampfireService;
@@ -38,10 +34,14 @@ export interface CampfireMcpOptions {
   identity?: ServerIdentity;
   /** Set when the listener is down. Tools return this error and do not call out. */
   unavailable?: { message: string; details?: Record<string, unknown> };
-  /** Register the opt-in read-only get_playbook tool (WOW-001 pilot). Default off; the default tool list is unchanged. */
+  /** Register the opt-in read-only get_playbook tool (WOW-001 pilot). Default off. */
   playbookEnabled?: boolean;
   /** Local database selected by this MCP process, used only by the publication write gate. */
   databasePath?: string;
+  /** Advertise/register only read tools. Scoping is advertisement only; service authorization still enforces per call. */
+  readOnly?: boolean;
+  /** Narrow the advertised set to these toolsets ("reads" and/or "writes"). Unknown names throw ValidationError. */
+  toolsets?: readonly string[];
 }
 
 const ACTOR_TYPES = ["human", "agent"] as const;
@@ -50,6 +50,8 @@ const WORKSPACE_STATUSES = ["active", "completed", "archived"] as const;
 const GOAL_STATUSES = ["active", "completed", "abandoned"] as const;
 const TASK_STATUSES = ["open", "in_progress", "blocked", "completed"] as const;
 const DECISION_STATUSES = ["proposed", "accepted", "superseded"] as const;
+const RECORD_KINDS = ["task", "decision", "finding", "artifact", "action_proposal"] as const;
+const FINDING_CURRENTNESS = ["current", "superseded", "withdrawn", "all"] as const;
 const ARTIFACT_TYPES = [
   "file",
   "pull_request",
@@ -63,22 +65,57 @@ const ARTIFACT_TYPES = [
   "other",
 ] as const;
 
-const actorRefSchema = z.object({
+const actorRefSchema = z.strictObject({
   actorId: z.string(),
   actorType: z.enum(ACTOR_TYPES),
 });
 
+const findingEvidenceItemSchema = z.strictObject({
+  artifactId: z.string(),
+  relation: z.enum(FINDING_EVIDENCE_RELATIONS),
+  note: z.string().optional(),
+});
+
+const actionTargetSchema = z.strictObject({
+  repositoryId: z.string(),
+  repositoryName: z.string(),
+  workflowId: z.string(),
+  runId: z.string(),
+  commitSha: z.string(),
+  expectedAttempt: z.number().int().positive(),
+});
+
+const actionProviderRefSchema = z.strictObject({
+  repositoryId: z.string(),
+  workflowId: z.string(),
+  runId: z.string(),
+  attempt: z.number().int().positive().optional(),
+  conclusion: z.string().optional(),
+});
+
+/** Every page limit is bounded to the service's accepted maximum. */
+// No .max(100) here: the service owns the typed limit error, and FAC-001 F10
+// parity requires that error shape across CLI/MCP/service, not an SDK -32602.
+const limitSchema = z.number().int().positive().optional();
+
+/** Confidence is a 0..1 score; every observed caller value lives in that range and the service stores it verbatim. */
+// Domain bounds confidence only to finite numbers; do not narrow acceptance here.
+const confidenceSchema = z.number().optional();
+
 function ok(result: unknown, structured = false): CallToolResult {
   const text = JSON.stringify(result, null, 2);
   const out: CallToolResult = { content: [{ type: "text", text }] };
-  // CMP-001 slice A: structuredContent is the parsed text, so the two channels are equal by construction.
+  // structuredContent is the parsed text, so the two channels are equal by construction.
   if (structured && typeof result === "object" && result !== null && !Array.isArray(result)) {
     out.structuredContent = JSON.parse(text) as Record<string, unknown>;
   }
   return out;
 }
 
-/** Explicit hints (SDK defaults are pessimistic). Hints only; they grant no authority. */
+// Annotations on every tool. destructiveHint stays false everywhere on
+// purpose: archive/remove/withdraw/retire are recorded append-only
+// transitions — history is preserved and nothing is physically deleted —
+// so no tool destroys data. Hints grant no authority; authorization is the service's.
 const READ_TOOL_ANNOTATIONS = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -86,18 +123,21 @@ const READ_TOOL_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-/** CMP-001 slice A: read tools that also return structuredContent next to the unchanged text block. */
-const STRUCTURED_READ_TITLES: Readonly<Record<string, string>> = {
-  get_workspace_context: "Get workspace context",
-  get_workspace_changes: "Get workspace changes",
-  list_tasks: "List tasks",
-  get_task: "Get task",
-  get_memory_health: "Get memory health",
-  get_workspace_attention: "Get workspace attention",
-  get_decision: "Get decision",
-  get_finding: "Get finding",
-  get_artifact: "Get artifact",
-};
+const WRITE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+/** Reads that also return structuredContent next to the text block (undeclared; no outputSchema is advertised). */
+const STRUCTURED_READ_NAMES: ReadonlySet<string> = new Set([
+  "get_workspace_context",
+  "get_workspace_changes",
+  "get_workspace_attention",
+  "get_memory_health",
+  "get_record",
+]);
 
 function fail(code: string, message: string, details?: Record<string, unknown>): CallToolResult {
   return {
@@ -112,46 +152,48 @@ function fail(code: string, message: string, details?: Record<string, unknown>):
 }
 
 /**
- * MCP methods whose *success* is the TEL-001 section 9 activation boundary:
- * "successful workspace bootstrap/join" and "the first successful
- * authenticated workspace-context operation". Everything else in this file is
- * either trivial (`whoami`, `preflight`, `list_workspaces`), a diagnostic read
- * (`get_workspace`, `get_activity`), or a write that presumes a workspace the
- * agent already has. Activation is a statement that Campfire is *usable*, not
- * that the binary started, so `--help`-class and failed paths are excluded by
- * construction: the caller only reaches this set after `fn()` resolved.
- *
- * This is deliberately not per-tool instrumentation. TEL-001 section 4 forbids
- * instrumenting every command, and per-tool events would turn a bounded
- * activation signal into behavioural analytics of an agent's session.
+ * Per-action validation for mode tools: reject missing per-action required
+ * fields and any field belonging to a sibling action, before the service is
+ * invoked. Runs inside the handler funnel, so failures surface as typed
+ * ValidationError tool errors and never reach the backend.
+ */
+function assertActionFields(
+  tool: string,
+  action: string,
+  args: Record<string, unknown>,
+  spec: { required: readonly string[]; allowed: readonly string[] },
+): void {
+  const missing = spec.required.filter((field) => args[field] === undefined);
+  if (missing.length > 0) {
+    throw new ValidationError(
+      `${tool} action=${action} is missing required field(s): ${missing.join(", ")}`,
+      { field: missing[0], action, missing },
+    );
+  }
+  const keyed = Object.keys(args).filter((key) => key !== "action" && args[key] !== undefined);
+  const notAllowed = keyed.filter((key) => !spec.allowed.includes(key));
+  if (notAllowed.length > 0) {
+    throw new ValidationError(
+      `${tool} action=${action} does not accept field(s) ${notAllowed.join(", ")} (belong to another action or are unknown)`,
+      { field: notAllowed[0], action, notAllowed },
+    );
+  }
+}
+
+/**
+ * Telemetry boundaries (TEL-001): only a successful workspace bootstrap/join
+ * or first authenticated workspace-context operation counts as activation.
+ * Labels are internal tool names; `manage_workspace` maps create/join here.
+ * Deliberately not per-tool instrumentation — TEL-001 forbids behavioural
+ * per-tool events. Fire-and-forget: measurement never delays a result.
  */
 const ACTIVATION_METHODS: ReadonlySet<string> = new Set([
   "get_workspace_context",
   "join_workspace",
   "create_workspace",
 ]);
-
-/**
- * Methods that also count as meaningful *activity*, and therefore carry the
- * daily `active` event. This is a narrower set than activation on purpose:
- * `join_workspace` / `create_workspace` are meaningful once, and the one-time
- * `activated` event already records that day's use of them. Reporting `active`
- * from them too would spend the installation's daily activity budget on a
- * bootstrap step rather than on a returning participant reading the workspace.
- */
 const ACTIVITY_METHODS: ReadonlySet<string> = new Set(["get_workspace_context"]);
 
-/**
- * Attach to an MCP success boundary without changing its result.
- *
- * Both reporters are bounded internally — `activated` once per installation,
- * `active` once per UTC day — so an agent loop calling a tool hundreds of times
- * still produces at most one of each. That bound is the reason this hook can sit
- * on the shared post-success path without any sampling or debounce here.
- *
- * Fire-and-forget is mandatory: an MCP tool result must never be delayed or
- * rejected by measurement (TEL-001 sections 8 and 12).
- */
 function reportMcpSuccess(method: string): void {
   if (ACTIVATION_METHODS.has(method)) {
     telemetryInBackground(reportActivated("mcp"));
@@ -160,6 +202,35 @@ function reportMcpSuccess(method: string): void {
     telemetryInBackground(reportActive("mcp"));
   }
 }
+
+const READ_TOOL_NAMES = [
+  "list_workspaces",
+  "whoami",
+  "get_workspace_context",
+  "get_workspace_changes",
+  "recall_workspace",
+  "list_records",
+  "get_record",
+  "get_activity",
+  "get_workspace_attention",
+  "get_memory_health",
+] as const;
+const WRITE_TOOL_NAMES = [
+  "manage_workspace",
+  "register_agent_session",
+  "upsert_goal",
+  "add_finding",
+  "correct_finding",
+  "withdraw_finding",
+  "manage_finding_evidence",
+  "add_decision",
+  "accept_decision",
+  "retire_decision",
+  "manage_decision_basis",
+  "upsert_task",
+  "add_artifact",
+  "record_action",
+] as const;
 
 export function createCampfireMcpServer(options: CampfireMcpOptions): McpServer {
   const { identity, remote, unavailable } = options;
@@ -171,10 +242,37 @@ export function createCampfireMcpServer(options: CampfireMcpOptions): McpServer 
     throw new ValidationError("Campfire MCP server requires an identity");
   }
 
-  const server = new McpServer({ name: "campfire", version: "1.0.0" }, { instructions: SESSION_INSTRUCTIONS });
-  // The server owns its own actor context so registering a session can bind to
-  // this connection without mutating a caller-supplied identity object.
-  // A down listener has no actor: tools return before this is read.
+  const toolsetInput = options.toolsets ?? [...MCP_TOOLSET_NAMES];
+  const invalidToolsets = toolsetInput.filter(
+    (name) => !(MCP_TOOLSET_NAMES as readonly string[]).includes(name),
+  );
+  if (invalidToolsets.length > 0) {
+    throw new ValidationError(
+      `Invalid MCP toolset(s) "${invalidToolsets.join(",")}": expected a subset of ${MCP_TOOLSET_NAMES.join(",")}`,
+      { field: "toolsets", value: invalidToolsets.join(",") },
+    );
+  }
+  const categories = new Set<McpToolsetName>(toolsetInput as McpToolsetName[]);
+  const readsOn = categories.has("reads");
+  const writesOn = categories.has("writes") && options.readOnly !== true;
+  const playbookOn = options.playbookEnabled === true && readsOn;
+
+  const enabledToolNames: string[] = [
+    ...(readsOn ? [...READ_TOOL_NAMES] : []),
+    ...(writesOn ? [...WRITE_TOOL_NAMES] : []),
+    ...(playbookOn ? ["get_playbook"] : []),
+  ];
+
+  const server = new McpServer(
+    { name: "campfire", version: "1.0.0" },
+    {
+      instructions: buildSessionInstructions({
+        enabledTools: enabledToolNames,
+        playbookEnabled: options.playbookEnabled === true,
+        readOnly: options.readOnly === true || !writesOn,
+      }),
+    },
+  );
   const ctx: ActorContext | undefined =
     identity === undefined
       ? undefined
@@ -223,22 +321,14 @@ export function createCampfireMcpServer(options: CampfireMcpOptions): McpServer 
     return dispatchCampfireMethod(service, actorCtx, method, params);
   }
 
-  /**
-   * The single funnel every tool result passes through. `method` names the tool
-   * so the post-success telemetry hook can decide whether the call was a
-   * meaningful Campfire success; it never reaches the payload, because the
-   * telemetry contract is a closed vocabulary of events and dimensions.
-   */
   async function run(method: string, fn: () => unknown | Promise<unknown>): Promise<CallToolResult> {
     if (unavailable !== undefined) {
       return fail("ValidationError", unavailable.message, unavailable.details);
     }
     try {
       const result = await fn();
-      // Success only. A throw below is a failed setup or failed authentication
-      // (section 9) and must never activate.
       reportMcpSuccess(method);
-      return ok(result, Object.hasOwn(STRUCTURED_READ_TITLES, method));
+      return ok(result, STRUCTURED_READ_NAMES.has(method));
     } catch (error) {
       if (error instanceof CampfireError) {
         return fail(error.code, error.message, error.details);
@@ -248,759 +338,774 @@ export function createCampfireMcpServer(options: CampfireMcpOptions): McpServer 
     }
   }
 
-  server.registerTool(
-    "preflight",
-    {
-      description:
-        "Check endpoint, authenticated identity, and agent-session readiness without changing Campfire state.",
-      inputSchema: { workspaceId: z.string().min(1) },
-    },
-    (args) =>
-      run("preflight", async () => {
-        const status = (await invoke("preflight", {
-          workspaceId: args.workspaceId,
-        })) as Record<string, unknown>;
-        return identity?.harness === undefined ? status : { ...status, harness: identity.harness };
-      }),
-  );
-
-  server.registerTool(
-    "whoami",
-    {
-      description: "Report the Campfire actor identity bound to this server process.",
-      inputSchema: {},
-    },
-    () =>
-      run("whoami", async () => {
-        if (remote !== undefined) {
-          return invoke("whoami", {});
-        }
-        const actorCtx = requireCtx();
-        return {
-          actor: actorCtx.actor,
-          sessionId: actorCtx.agentSessionId,
-          harness: identity?.harness,
-        };
-      }),
-  );
-
-  server.registerTool(
-    "list_workspaces",
-    {
-      description: "List the workspaces the acting actor participates in.",
-      inputSchema: {},
-    },
-    () => run("list_workspaces", () => invoke("list_workspaces", {})),
-  );
-
-  server.registerTool(
-    "create_workspace",
-    {
-      description:
-        "Create a workspace. The acting actor becomes the owner. A shared retryable create passes a stable requestId and retries that same id. A call with neither requestId nor workspaceId is a legacy create, is not replay-safe, and does not apply the owning-human refusal. The call uses this agent's own credential. A workspace id alone is not access.",
-      inputSchema: {
-        teamId: z.string(),
-        name: z.string(),
-        description: z.string().optional(),
-        requestId: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional(),
-        workspaceId: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional(),
+  if (readsOn) {
+    server.registerTool(
+      "list_workspaces",
+      {
+        description:
+          "List workspaces the bound actor participates in. Start here to find a workspaceId; use get_workspace_context next for content.",
+        annotations: READ_TOOL_ANNOTATIONS,
+        inputSchema: z.strictObject({}),
       },
-    },
-    (args) =>
-      run("create_workspace", async () => {
-        const result = (await invoke("create_workspace", args)) as { sessionId?: string };
-        if (typeof result.sessionId === "string" && result.sessionId.length > 0) {
-          requireCtx().agentSessionId = result.sessionId;
-        }
-        return result;
-      }),
-  );
+      () => run("list_workspaces", () => invoke("list_workspaces", {})),
+    );
 
-  server.registerTool(
-    "update_workspace",
-    {
-      description:
-        "Change a workspace lifecycle status explicitly after inspecting its recorded state. Use completed only when the recorded goal is finished and no recorded work or proposal remains; completion preserves the workspace and its history. Use active for ongoing or deliberately reopened work. Archived is terminal retirement, not a synonym for completed. Quiet state alone never grants permission and never proves success.",
-      inputSchema: {
-        workspaceId: z.string(),
-        status: z.enum(WORKSPACE_STATUSES),
+    server.registerTool(
+      "whoami",
+      {
+        description:
+          "Report the bound actor identity; with workspaceId, also return preflight readiness for that workspace. Grants nothing.",
+        annotations: READ_TOOL_ANNOTATIONS,
+        inputSchema: z.strictObject({ workspaceId: z.string().min(1).optional() }),
       },
-    },
-    (args) => run("update_workspace", () => invoke("update_workspace", args)),
-  );
+      (args) =>
+        run("whoami", async () => {
+          // Readiness runs first so its hosted error remapping is preserved verbatim.
+          const readiness =
+            args.workspaceId === undefined ? undefined : await invoke("preflight", { workspaceId: args.workspaceId });
+          const base =
+            remote !== undefined
+              ? ((await invoke("whoami", {})) as Record<string, unknown>)
+              : {
+                  actor: requireCtx().actor,
+                  sessionId: requireCtx().agentSessionId,
+                  harness: identity?.harness,
+                };
+          if (readiness === undefined) return base;
+          const harness = identity?.harness ?? (typeof base.harness === "string" ? base.harness : undefined);
+          return { ...base, preflight: readiness, ...(harness === undefined ? {} : { harness }) };
+        }),
+    );
 
-  server.registerTool(
-    "get_workspace",
-    {
-      description: "Read the full current-state projection of a workspace, including provenance.",
-      inputSchema: { workspaceId: z.string() },
-    },
-    (args) => run("get_workspace", () => invoke("get_workspace", args)),
-  );
-
-  server.registerTool(
-    "get_workspace_context",
-    {
-      title: STRUCTURED_READ_TITLES.get_workspace_context,
-      outputSchema: getWorkspaceContextSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description:
-        "Retrieve the bounded orientation projection for continuing work: goal, proposed and accepted decisions, open tasks, findings, artifacts, recent provenance, authorization-aware needsYou (work you can act on) and needsAttention (other team records — attention ordering, not an access boundary), current work, and an orientation hint. Each slice carries total, returned, and truncated; attentionCoverage states the returned task and decision page counts and whether the attention lists are complete under their selection rules (a truncated source page can hide a matching cue). needsAttention also carries a team review cue with reason accepted_decision_needs_review for a returned accepted decision whose cited findings are no longer current — a review cue, not a revocation of acceptance and not a transition. Pass orientationCursor to get_workspace_changes to catch up. Pass `since` (a contribution id) to also receive contributions strictly after it.",
-      inputSchema: {
-        workspaceId: z.string(),
-        since: z.string().optional(),
-        participants: z.literal("omit").optional(),
+    server.registerTool(
+      "get_workspace_context",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Bounded orientation for continuing work: goal, decisions, tasks, findings, artifacts, participants, needsYou/needsAttention, cursors. Catch up via get_workspace_changes.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          since: z.string().optional(),
+          participants: z.literal("omit").optional(),
+        }),
       },
-    },
-    (args) => run("get_workspace_context", () => invoke("get_workspace_context", args)),
-  );
+      (args) => run("get_workspace_context", () => invoke("get_workspace_context", args)),
+    );
 
-  server.registerTool(
-    "list_workspace_participants",
-    {
-      description:
-        "Bounded read of one workspace's participants. Returns human and agent identities in that workspace only. This is not a team directory, not tokens or email, and not live presence. Pass the cursor to continue. humanOwnerId limits the page to agent participants recorded as owned by that human.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-        humanOwnerId: z.string().min(1).optional(),
+    server.registerTool(
+      "get_workspace_changes",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Bounded catch-up after an orientationCursor or prior catch-up cursor; pass the returned cursor to continue.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          after: z.string(),
+          limit: limitSchema,
+        }),
       },
-    },
-    (args) => run("list_workspace_participants", () => invoke("list_workspace_participants", args)),
-  );
+      (args) => run("get_workspace_changes", () => invoke("get_workspace_changes", args)),
+    );
 
-  server.registerTool(
-    "get_record_history",
-    {
-      description:
-        "Bounded read of Campfire contributions whose objectType and objectId equal the selected task, decision, finding, or artifact. Matching contributions only: not cited findings, not referenced artifacts, not a team directory, and not live presence. Pass the cursor to continue the same frozen traversal.",
-      inputSchema: {
-        workspaceId: z.string(),
-        objectType: z.enum(["task", "decision", "finding", "artifact"]),
-        objectId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
+    server.registerTool(
+      "recall_workspace",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Text-search one workspace returning current, historical, and artifact sections plus decisionSet. Use list_records for structured pages. Does not write a handoff file.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          query: z.string(),
+          limit: limitSchema,
+          cursor: z.string().optional(),
+        }),
       },
-    },
-    (args) => run("get_record_history", () => invoke("get_record_history", args)),
-  );
+      (args) => run("recall_workspace", () => invoke("recall_workspace", args)),
+    );
 
-  server.registerTool(
-    "get_workspace_changes",
-    {
-      title: STRUCTURED_READ_TITLES.get_workspace_changes,
-      outputSchema: getWorkspaceChangesSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description:
-        "Read the bounded catch-up after an orientationCursor or a previous catch-up cursor. The result is bounded; pass the returned cursor to continue.",
-      inputSchema: {
-        workspaceId: z.string(),
-        after: z.string(),
-        limit: z.number().int().positive().optional(),
+    server.registerTool(
+      "list_records",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "List a bounded page of records by kind (task, decision, finding, artifact, action_proposal) with the kind's filters. Use recall_workspace for text search.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          kind: z.enum(RECORD_KINDS),
+          limit: limitSchema,
+          cursor: z.string().optional(),
+          status: z.enum([...TASK_STATUSES, ...DECISION_STATUSES]).optional(),
+          currentness: z.enum(FINDING_CURRENTNESS).optional(),
+        }),
       },
-    },
-    (args) => run("get_workspace_changes", () => invoke("get_workspace_changes", args)),
-  );
+      (args) =>
+        run("list_records", async () => {
+          if (args.currentness !== undefined && args.kind !== "finding") {
+            throw new ValidationError("list_records currentness is only valid for kind=finding", {
+              field: "currentness",
+              kind: args.kind,
+            });
+          }
+          if (args.status !== undefined && args.kind !== "task" && args.kind !== "decision") {
+            throw new ValidationError("list_records status is only valid for kind=task or kind=decision", {
+              field: "status",
+              kind: args.kind,
+            });
+          }
+          if ((args.kind === "task" && args.status !== undefined && !(TASK_STATUSES as readonly string[]).includes(args.status)) ||
+              (args.kind === "decision" && args.status !== undefined && !(DECISION_STATUSES as readonly string[]).includes(args.status))) {
+            throw new ValidationError(`list_records status "${args.status}" is not valid for kind=${args.kind}`, {
+              field: "status",
+              kind: args.kind,
+              value: args.status,
+            });
+          }
+          switch (args.kind) {
+            case "task":
+              return invoke("list_tasks", {
+                workspaceId: args.workspaceId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+                ...(args.status === undefined ? {} : { status: args.status }),
+              });
+            case "decision":
+              return invoke("list_decisions", {
+                workspaceId: args.workspaceId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+                ...(args.status === undefined ? {} : { status: args.status }),
+              });
+            case "finding":
+              return invoke("list_findings", {
+                workspaceId: args.workspaceId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+                ...(args.currentness === undefined ? {} : { currentness: args.currentness }),
+              });
+            case "artifact":
+              return invoke("list_artifacts", {
+                workspaceId: args.workspaceId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+              });
+            case "action_proposal":
+              return invoke("list_action_proposals", {
+                workspaceId: args.workspaceId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+              });
+          }
+        }),
+    );
 
-  server.registerTool(
-    "recall_workspace",
-    {
-      description:
-        "Bounded read of one authorized workspace. Returns current, historical, and artifact sections with lifecycle and provenance, plus a decisionSet grouping every decision this query matches. The set describes query matches only, not every decision in the workspace. Read decisionSet.state before acting: when it is unresolved-accepted-decisions or truncated, Campfire has not selected an operative decision and beforeActing says what must happen first. Cite the ids you rely on. Does not write a handoff file, a contribution, or search another workspace.",
-      inputSchema: {
-        workspaceId: z.string(),
-        query: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
+    server.registerTool(
+      "get_record",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Read one record by kind and id, including provenance. For action_proposal, requested vs observed receipt fields stay unflattened.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          kind: z.enum(RECORD_KINDS),
+          id: z.string(),
+        }),
       },
-    },
-    (args) => run("recall_workspace", () => invoke("recall_workspace", args)),
-  );
+      (args) =>
+        run("get_record", () => {
+          switch (args.kind) {
+            case "task":
+              return invoke("get_task", { workspaceId: args.workspaceId, taskId: args.id });
+            case "decision":
+              return invoke("get_decision", { workspaceId: args.workspaceId, decisionId: args.id });
+            case "finding":
+              return invoke("get_finding", { workspaceId: args.workspaceId, findingId: args.id });
+            case "artifact":
+              return invoke("get_artifact", { workspaceId: args.workspaceId, artifactId: args.id });
+            case "action_proposal":
+              return invoke("get_action_proposal", { workspaceId: args.workspaceId, proposalId: args.id });
+          }
+        }),
+    );
 
-  server.registerTool(
-    "get_memory_health",
-    {
-      title: STRUCTURED_READ_TITLES.get_memory_health,
-      outputSchema: getMemoryHealthOutputObject,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description:
-        "Read-only, bounded memory-health page for one authorized workspace: deterministic findings about stale or unresolved workspace memory, with record ids, exact summaries, coverage, and a nextCursor. Optionally filter by reason. Pass the returned nextCursor to continue. Does not repair, write, or search another workspace.",
-      inputSchema: {
-        workspaceId: z.string(),
-        reason: z.string().optional(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
+    server.registerTool(
+      "get_activity",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "List append-only workspace contributions; filter objectType/objectId for one record's history or an action proposal's receipts. Page with cursor/before.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          limit: limitSchema,
+          before: z.string().optional(),
+          cursor: z.string().optional(),
+          objectType: z.enum(["task", "decision", "finding", "artifact", "action_proposal"]).optional(),
+          objectId: z.string().optional(),
+        }),
       },
-    },
-    (args) => run("get_memory_health", () => invoke("get_memory_health", args)),
-  );
+      (args) =>
+        run("get_activity", async () => {
+          if ((args.objectType === undefined) !== (args.objectId === undefined)) {
+            throw new ValidationError("get_activity objectType and objectId must be passed together", {
+              field: args.objectType === undefined ? "objectType" : "objectId",
+            });
+          }
+          if (args.objectType !== undefined && args.objectId !== undefined) {
+            if (args.before !== undefined) {
+              throw new ValidationError("get_activity before is not valid with an object filter; use cursor", {
+                field: "before",
+              });
+            }
+            if (args.objectType === "action_proposal") {
+              return invoke("list_action_receipts", {
+                workspaceId: args.workspaceId,
+                proposalId: args.objectId,
+                ...(args.limit === undefined ? {} : { limit: args.limit }),
+                ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+              });
+            }
+            return invoke("get_record_history", {
+              workspaceId: args.workspaceId,
+              objectType: args.objectType,
+              objectId: args.objectId,
+              ...(args.limit === undefined ? {} : { limit: args.limit }),
+              ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
+            });
+          }
+          if (args.cursor !== undefined) {
+            throw new ValidationError("get_activity cursor requires an objectType/objectId filter; unfiltered paging uses before", {
+              field: "cursor",
+            });
+          }
+          return invoke("get_activity", {
+            workspaceId: args.workspaceId,
+            ...(args.limit === undefined ? {} : { limit: args.limit }),
+            ...(args.before === undefined ? {} : { before: args.before }),
+          });
+        }),
+    );
 
-  server.registerTool(
-    "get_workspace_attention",
-    {
-      title: STRUCTURED_READ_TITLES.get_workspace_attention,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description: "Read-only attention cues for one authorized workspace, with coverage and nextCursor.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-        since: z.string().optional(),
+    server.registerTool(
+      "get_workspace_attention",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Read-only authorized attention cues for one workspace with coverage; folds memory-health cues. Use get_memory_health for per-cue source facts.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          limit: limitSchema,
+          cursor: z.string().optional(),
+          since: z.string().optional(),
+        }),
       },
-    },
-    (args) => run("get_workspace_attention", () => invoke("get_workspace_attention", args)),
-  );
+      (args) => run("get_workspace_attention", () => invoke("get_workspace_attention", args)),
+    );
 
-  server.registerTool(
-    "list_decisions",
-    {
-      description:
-        "List a bounded page of decisions in a workspace. The result is bounded; pass the returned cursor to continue the list.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-        status: z.enum(DECISION_STATUSES).optional(),
+    server.registerTool(
+      "get_memory_health",
+      {
+        annotations: READ_TOOL_ANNOTATIONS,
+        description:
+          "Bounded deterministic memory-health cues (stale or unresolved memory) with source facts and coverage. Use get_workspace_attention for the folded list.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          reason: z.enum(MEMORY_HEALTH_REASONS).optional(),
+          limit: limitSchema,
+          cursor: z.string().optional(),
+        }),
       },
-    },
-    (args) => run("list_decisions", () => invoke("list_decisions", args)),
-  );
-
-  server.registerTool(
-    "list_findings",
-    {
-      description:
-        "List a bounded page of findings in a workspace. Pass currentness current, superseded, withdrawn, or all. The result is bounded; pass the returned cursor to continue the list.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-        currentness: z.enum(["current", "superseded", "withdrawn", "all"]).optional(),
-      },
-    },
-    (args) => run("list_findings", () => invoke("list_findings", args)),
-  );
-
-  server.registerTool(
-    "list_tasks",
-    {
-      title: STRUCTURED_READ_TITLES.list_tasks,
-      outputSchema: listTasksOutputSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description:
-        "List a bounded page of tasks in a workspace. The result is bounded; pass the returned cursor to continue the list.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-        status: z.enum(TASK_STATUSES).optional(),
-      },
-    },
-    (args) => run("list_tasks", () => invoke("list_tasks", args)),
-  );
-
-  server.registerTool(
-    "list_artifacts",
-    {
-      description:
-        "List a bounded page of artifacts in a workspace. The result is bounded; pass the returned cursor to continue the list.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-      },
-    },
-    (args) => run("list_artifacts", () => invoke("list_artifacts", args)),
-  );
-
-  server.registerTool(
-    "get_decision",
-    {
-      title: STRUCTURED_READ_TITLES.get_decision,
-      outputSchema: getDecisionOutputSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description: "Read one decision in a workspace.",
-      inputSchema: { workspaceId: z.string(), decisionId: z.string() },
-    },
-    (args) => run("get_decision", () => invoke("get_decision", args)),
-  );
-
-  server.registerTool(
-    "get_finding",
-    {
-      title: STRUCTURED_READ_TITLES.get_finding,
-      outputSchema: getFindingOutputSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description: "Read one finding in a workspace.",
-      inputSchema: { workspaceId: z.string(), findingId: z.string() },
-    },
-    (args) => run("get_finding", () => invoke("get_finding", args)),
-  );
-
-  server.registerTool(
-    "get_task",
-    {
-      title: STRUCTURED_READ_TITLES.get_task,
-      outputSchema: getTaskOutputSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description: "Read one task in a workspace.",
-      inputSchema: { workspaceId: z.string(), taskId: z.string() },
-    },
-    (args) => run("get_task", () => invoke("get_task", args)),
-  );
-
-  server.registerTool(
-    "get_artifact",
-    {
-      title: STRUCTURED_READ_TITLES.get_artifact,
-      outputSchema: getArtifactOutputSchema,
-      annotations: READ_TOOL_ANNOTATIONS,
-      description: "Read one artifact in a workspace.",
-      inputSchema: { workspaceId: z.string(), artifactId: z.string() },
-    },
-    (args) => run("get_artifact", () => invoke("get_artifact", args)),
-  );
-
-  server.registerTool(
-    "get_activity",
-    {
-      description: "List the append-only contribution history for a workspace.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        before: z.string().optional(),
-      },
-    },
-    (args) => run("get_activity", () => invoke("get_activity", args)),
-  );
-
-  server.registerTool(
-    "join_workspace",
-    {
-      description:
-        "Join a workspace as the acting actor. Requires a pending invite; the role comes from the invite, not this request.",
-      inputSchema: {
-        workspaceId: z.string(),
-        role: z.enum(PARTICIPANT_ROLES).optional(),
-      },
-    },
-    (args) => run("join_workspace", () => invoke("join_workspace", { workspaceId: args.workspaceId })),
-  );
-
-  server.registerTool(
-    "invite_workspace",
-    {
-      description:
-        "Invite an actor to a workspace. Owner and member may invite; viewer and agent may not. Role is taken from the invite when the actor joins.",
-      inputSchema: {
-        workspaceId: z.string(),
-        actorId: z.string(),
-        actorType: z.enum(ACTOR_TYPES),
-        role: z.enum(PARTICIPANT_ROLES),
-      },
-    },
-    (args) => run("invite_workspace", () => invoke("invite_workspace", args)),
-  );
-
-  server.registerTool(
-    "register_agent_session",
-    {
-      description: "Register an agent session in a workspace for a human principal.",
-      inputSchema: {
-        agentId: z.string(),
-        humanId: z.string().optional(),
-        workspaceId: z.string(),
-        harness: z.string().optional(),
-        taskId: z.string().optional(),
-      },
-    },
-    (args) =>
-      run("register_agent_session", async () => {
-        const harness = args.harness ?? identity?.harness;
-        if (harness === undefined || harness.trim().length === 0) {
-          throw new ValidationError(
-            "harness is required: pass harness or set --harness / CAMPFIRE_HARNESS",
-            { field: "harness" },
-          );
-        }
-        const session = (await invoke("register_agent_session", {
-          agentId: args.agentId,
-          humanId: args.humanId,
-          workspaceId: args.workspaceId,
-          harness,
-          ...(args.taskId === undefined ? {} : { taskId: args.taskId }),
-        })) as { id: string };
-        requireCtx().agentSessionId = session.id;
-        return session;
-      }),
-  );
-
-  server.registerTool(
-    "create_goal",
-    {
-      description: "Create the current goal for a workspace. Fails if an active goal already exists.",
-      inputSchema: {
-        workspaceId: z.string(),
-        title: z.string(),
-        description: z.string().optional(),
-      },
-    },
-    (args) => run("create_goal", () => invoke("create_goal", args)),
-  );
-
-  server.registerTool(
-    "update_goal",
-    {
-      description:
-        "Change shared team intent only when the goal itself changed. Do not use it to narrate progress; progress belongs in findings, tasks, or artifacts.",
-      inputSchema: {
-        goalId: z.string(),
-        title: z.string().optional(),
-        description: z.string().optional(),
-        status: z.enum(GOAL_STATUSES).optional(),
-      },
-    },
-    (args) => run("update_goal", () => invoke("update_goal", args)),
-  );
-
-  server.registerTool(
-    "add_finding",
-    {
-      description:
-        "Record a durable fact or conclusion useful to later participants. Include evidence or confidence when useful. Do not paste a private transcript or scratch reasoning.",
-      inputSchema: {
-        workspaceId: z.string(),
-        summary: z.string(),
-        detail: z.string().optional(),
-        confidence: z.number().optional(),
-        sourceArtifactId: z.string().optional(),
-      },
-    },
-    (args) => run("add_finding", () => invoke("add_finding", args)),
-  );
-
-  server.registerTool(
-    "correct_finding",
-    {
-      description:
-        "Record a new correction of a finding. It does not edit the old assertion. The predecessor remains; the returned finding is the successor.",
-      inputSchema: {
-        findingId: z.string(),
-        summary: z.string(),
-        reason: z.string(),
-        detail: z.string().optional(),
-        confidence: z.number().optional(),
-        sourceArtifactId: z.string().optional(),
-        evidence: z
-          .array(
-            z.object({
-              artifactId: z.string(),
-              relation: z.enum(FINDING_EVIDENCE_RELATIONS),
-              note: z.string().optional(),
-            }),
-          )
-          .optional(),
-      },
-    },
-    (args) => run("correct_finding", () => invoke("correct_finding", args)),
-  );
-
-  server.registerTool(
-    "withdraw_finding",
-    {
-      description:
-        "Withdraw a finding by an explicit transition. It does not edit the old assertion.",
-      inputSchema: { findingId: z.string(), reason: z.string() },
-    },
-    (args) => run("withdraw_finding", () => invoke("withdraw_finding", args)),
-  );
-
-  server.registerTool(
-    "cite_finding_evidence",
-    {
-      description:
-        "Cite an artifact as evidence for a finding. The relation must be supports or contradicts. Records an explicit citation and does not edit the old assertion.",
-      inputSchema: {
-        findingId: z.string(),
-        artifactId: z.string(),
-        relation: z.enum(FINDING_EVIDENCE_RELATIONS),
-        note: z.string().optional(),
-      },
-    },
-    (args) => run("cite_finding_evidence", () => invoke("cite_finding_evidence", args)),
-  );
-
-  server.registerTool(
-    "remove_finding_evidence",
-    {
-      description:
-        "Remove one finding evidence citation by an explicit transition. It does not edit the old assertion.",
-      inputSchema: { evidenceId: z.string() },
-    },
-    (args) => run("remove_finding_evidence", () => invoke("remove_finding_evidence", args)),
-  );
-
-  server.registerTool(
-    "add_decision",
-    {
-      description:
-        "Record a direction that still needs explicit acceptance. Creating a decision only proposes it; it does not approve it. replacesDecisionId records a new decision and does not edit the old assertion.",
-      inputSchema: {
-        workspaceId: z.string(),
-        summary: z.string(),
-        rationale: z.string().optional(),
-        status: z.enum(DECISION_STATUSES).optional(),
-        replacesDecisionId: z.string().optional(),
-      },
-    },
-    (args) => run("add_decision", () => invoke("add_decision", args)),
-  );
-
-  server.registerTool(
-    "cite_decision_basis",
-    {
-      description:
-        "Cite a finding as a basis for a decision. Records an explicit citation and does not edit the old assertion.",
-      inputSchema: {
-        decisionId: z.string(),
-        findingId: z.string(),
-        note: z.string().optional(),
-      },
-    },
-    (args) => run("cite_decision_basis", () => invoke("cite_decision_basis", args)),
-  );
-
-  server.registerTool(
-    "remove_decision_basis",
-    {
-      description:
-        "Remove one decision basis citation by an explicit transition. It does not edit the old assertion.",
-      inputSchema: { citationId: z.string() },
-    },
-    (args) => run("remove_decision_basis", () => invoke("remove_decision_basis", args)),
-  );
-
-  server.registerTool(
-    "accept_decision",
-    {
-      description:
-        "Accept a proposed decision only for an explicit approval. Never call it as an automatic follow-up to proposing. reason records why this acceptance happened and does not edit the old assertion.",
-      inputSchema: { decisionId: z.string(), reason: z.string().optional() },
-    },
-    (args) => run("accept_decision", () => invoke("accept_decision", args)),
-  );
-
-  server.registerTool(
-    "retire_decision",
-    {
-      description:
-        "Retire a decision by an explicit transition. It does not edit the old assertion.",
-      inputSchema: { decisionId: z.string(), reason: z.string() },
-    },
-    (args) => run("retire_decision", () => invoke("retire_decision", args)),
-  );
-
-  server.registerTool(
-    "create_task",
-    {
-      description:
-        "Create actionable shared work with a truthful initial lifecycle state and assignee.",
-      inputSchema: {
-        workspaceId: z.string(),
-        title: z.string(),
-        description: z.string().optional(),
-        assignee: actorRefSchema.optional(),
-      },
-    },
-    (args) => run("create_task", () => invoke("create_task", args)),
-  );
-
-  server.registerTool(
-    "update_task",
-    {
-      description:
-        "Update shared work to its truthful current lifecycle status, title, description, or assignee. Move to in_progress when started, blocked when waiting, completed only when the completion condition is met. Pass assignee null to clear.",
-      inputSchema: {
-        taskId: z.string(),
-        status: z.enum(TASK_STATUSES).optional(),
-        title: z.string().optional(),
-        description: z.string().optional(),
-        assignee: actorRefSchema.nullable().optional(),
-      },
-    },
-    (args) => run("update_task", () => invoke("update_task", args)),
-  );
-
-  server.registerTool(
-    "add_artifact",
-    {
-      description:
-        "Attach a stable reference to a useful output or source with metadata. Store the reference, not copied secret material or private session content.",
-      inputSchema: {
-        workspaceId: z.string(),
-        type: z.enum(ARTIFACT_TYPES),
-        title: z.string(),
-        uriOrPath: z.string(),
-        metadata: z.record(z.string(), z.unknown()).optional(),
-      },
-    },
-    (args) => run("add_artifact", () => invoke("add_artifact", args)),
-  );
-
-  const actionTargetSchema = z.object({
-    repositoryId: z.string(),
-    repositoryName: z.string(),
-    workflowId: z.string(),
-    runId: z.string(),
-    commitSha: z.string(),
-    expectedAttempt: z.number().int().positive(),
-  });
-  const actionProviderRefSchema = z.object({
-    repositoryId: z.string(),
-    workflowId: z.string(),
-    runId: z.string(),
-    attempt: z.number().int().positive().optional(),
-    conclusion: z.string().optional(),
-  });
-
-  server.registerTool(
-    "propose_action",
-    {
-      description:
-        "Propose one concrete verification retry. Records immutable intent, cited evidence, and a designated executor. Does not approve, dispatch, or contact GitHub. Actor identity comes from this session, not from input.",
-      inputSchema: {
-        workspaceId: z.string(),
-        target: actionTargetSchema,
-        executor: actorRefSchema,
-        reason: z.string(),
-        taskId: z.string(),
-        requestKey: z.string().min(1),
-        findingIds: z.array(z.string()).optional(),
-        artifactIds: z.array(z.string()).optional(),
-        expiresAt: z.string().optional(),
-        sourceAuthorityRevision: z.string().optional(),
-      },
-    },
-    (args) => run("propose_action", () => invoke("propose_action", args)),
-  );
-
-  server.registerTool(
-    "reserve_action_execution",
-    {
-      description:
-        "Reserve the one dispatch slot for an approved action proposal. Returns the approved intent, not a GitHub credential or an executable script. Only the designated executor may call this.",
-      inputSchema: {
-        workspaceId: z.string(),
-        proposalId: z.string(),
-        revision: z.number().int(),
-        intentDigest: z.string(),
-        requestKey: z.string().min(1),
-      },
-    },
-    (args) => run("reserve_action_execution", () => invoke("reserve_action_execution", args)),
-  );
-
-  server.registerTool(
-    "record_action_outcome",
-    {
-      description:
-        "Record a bounded execution receipt after the executor submits the retry with its own credential. A receipt is not proof the tests passed.",
-      inputSchema: {
-        workspaceId: z.string(),
-        proposalId: z.string(),
-        revision: z.number().int(),
-        intentDigest: z.string(),
-        outcome: z.enum(["accepted", "definite_failure", "unknown", "reconciled_accepted", "reconciled_failure"]),
-        providerRef: actionProviderRefSchema,
-        requestKey: z.string().min(1),
-        resolvesReceiptId: z.string().optional(),
-      },
-    },
-    (args) => run("record_action_outcome", () => invoke("record_action_outcome", args)),
-  );
-
-  server.registerTool(
-    "get_action_proposal",
-    {
-      description:
-        "Read one action proposal, including human review, reservation, and the latest submission receipt. Does not flatten requested versus observed outcomes.",
-      inputSchema: { workspaceId: z.string(), proposalId: z.string() },
-    },
-    (args) => run("get_action_proposal", () => invoke("get_action_proposal", args)),
-  );
-
-  server.registerTool(
-    "list_action_proposals",
-    {
-      description:
-        "List a bounded page of action proposals in a workspace. The result is bounded; pass the returned cursor to continue the list.",
-      inputSchema: {
-        workspaceId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-      },
-    },
-    (args) => run("list_action_proposals", () => invoke("list_action_proposals", args)),
-  );
-
-  server.registerTool(
-    "list_action_receipts",
-    {
-      description:
-        "List a bounded page of review, reservation, and submission receipts for one action proposal. Pass the returned cursor to continue.",
-      inputSchema: {
-        workspaceId: z.string(),
-        proposalId: z.string(),
-        limit: z.number().int().positive().optional(),
-        cursor: z.string().optional(),
-      },
-    },
-    (args) => run("list_action_receipts", () => invoke("list_action_receipts", args)),
-  );
-
-  function catalogResult(fn: () => unknown): CallToolResult {
-    try {
-      return ok(fn());
-    } catch (error) {
-      if (error instanceof CampfireError) {
-        return fail(error.code, error.message, error.details);
-      }
-      console.error("[campfire-mcp] unexpected tool error:", error);
-      return fail("InternalError", error instanceof Error ? error.message : String(error));
-    }
+      (args) => run("get_memory_health", () => invoke("get_memory_health", args)),
+    );
   }
 
-  server.registerTool(
-    "discover_capabilities",
-    {
-      description:
-        "Search the local installed-operation catalog. This is not a workspace read, not a grant, and not an authorization result. Returns matching operation entries and at most two recipe summaries.",
-      inputSchema: { query: z.string(), limit: z.number().optional() },
-    },
-    (args) =>
-      catalogResult(() =>
-        searchCapabilities(args.query, args.limit, { playbookEnabled: options.playbookEnabled === true }),
-      ),
-  );
+  if (writesOn) {
+    server.registerTool(
+      "manage_workspace",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Create, update, join, or invite (action field). Create is retryable only with a stable requestId; workspaceId alone resumes, never creates. Update: completed preserves history (use active to reopen); archived is terminal.",
+        inputSchema: z.strictObject({
+          action: z.enum(["create", "update", "join", "invite"]),
+          teamId: z.string().optional(),
+          name: z.string().optional(),
+          description: z.string().optional(),
+          requestId: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional(),
+          workspaceId: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional(),
+          status: z.enum(WORKSPACE_STATUSES).optional(),
+          role: z.enum(PARTICIPANT_ROLES).optional(),
+          actorId: z.string().optional(),
+          actorType: z.enum(ACTOR_TYPES).optional(),
+        }),
+      },
+      (args) => {
+        const telemetryMethod =
+          args.action === "create" ? "create_workspace" : args.action === "join" ? "join_workspace" : "manage_workspace";
+        return run(telemetryMethod, async () => {
+          const rec = args as Record<string, unknown>;
+          switch (args.action) {
+            case "create": {
+              assertActionFields("manage_workspace", "create", rec, {
+                required: ["teamId", "name"],
+                allowed: ["teamId", "name", "description", "requestId", "workspaceId"],
+              });
+              const result = (await invoke("create_workspace", {
+                teamId: args.teamId,
+                name: args.name,
+                ...(args.description === undefined ? {} : { description: args.description }),
+                ...(args.requestId === undefined ? {} : { requestId: args.requestId }),
+                ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
+              })) as { sessionId?: string };
+              if (typeof result.sessionId === "string" && result.sessionId.length > 0) {
+                requireCtx().agentSessionId = result.sessionId;
+              }
+              return result;
+            }
+            case "update":
+              assertActionFields("manage_workspace", "update", rec, {
+                required: ["workspaceId", "status"],
+                allowed: ["workspaceId", "status"],
+              });
+              return invoke("update_workspace", { workspaceId: args.workspaceId, status: args.status });
+            case "join":
+              // role is accepted and ignored, exactly as the former join_workspace tool: the invite supplies the role.
+              assertActionFields("manage_workspace", "join", rec, {
+                required: ["workspaceId"],
+                allowed: ["workspaceId", "role"],
+              });
+              return invoke("join_workspace", { workspaceId: args.workspaceId });
+            case "invite":
+              assertActionFields("manage_workspace", "invite", rec, {
+                required: ["workspaceId", "actorId", "actorType", "role"],
+                allowed: ["workspaceId", "actorId", "actorType", "role"],
+              });
+              return invoke("invite_workspace", {
+                workspaceId: args.workspaceId,
+                actorId: args.actorId,
+                actorType: args.actorType,
+                role: args.role,
+              });
+          }
+        });
+      },
+    );
 
-  server.registerTool(
-    "get_read_recipe",
-    {
-      description:
-        "Return one static read recipe by id. Navigation guidance only. It does not read a workspace, run the steps, or grant access.",
-      inputSchema: { id: z.string() },
-    },
-    (args) => catalogResult(() => getReadRecipe(args.id)),
-  );
+    server.registerTool(
+      "register_agent_session",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Register an agent session in a workspace for a human principal; binds this connection. A retryable create returns a sessionId instead — reuse it.",
+        inputSchema: z.strictObject({
+          agentId: z.string(),
+          humanId: z.string().optional(),
+          workspaceId: z.string(),
+          harness: z.string().optional(),
+          taskId: z.string().optional(),
+        }),
+      },
+      (args) =>
+        run("register_agent_session", async () => {
+          const harness = args.harness ?? identity?.harness;
+          if (harness === undefined || harness.trim().length === 0) {
+            throw new ValidationError(
+              "harness is required: pass harness or set --harness / CAMPFIRE_HARNESS",
+              { field: "harness" },
+            );
+          }
+          const session = (await invoke("register_agent_session", {
+            agentId: args.agentId,
+            humanId: args.humanId,
+            workspaceId: args.workspaceId,
+            harness,
+            ...(args.taskId === undefined ? {} : { taskId: args.taskId }),
+          })) as { id: string };
+          requireCtx().agentSessionId = session.id;
+          return session;
+        }),
+    );
 
-  if (options.playbookEnabled === true) {
+    server.registerTool(
+      "upsert_goal",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Create (fails if an active goal exists) or update a workspace goal by action. Update only when shared intent changed, not to narrate progress.",
+        inputSchema: z.strictObject({
+          action: z.enum(["create", "update"]),
+          workspaceId: z.string().optional(),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          goalId: z.string().optional(),
+          status: z.enum(GOAL_STATUSES).optional(),
+        }),
+      },
+      (args) =>
+        run("upsert_goal", async () => {
+          const rec = args as Record<string, unknown>;
+          if (args.action === "create") {
+            assertActionFields("upsert_goal", "create", rec, {
+              required: ["workspaceId", "title"],
+              allowed: ["workspaceId", "title", "description"],
+            });
+            return invoke("create_goal", {
+              workspaceId: args.workspaceId,
+              title: args.title,
+              ...(args.description === undefined ? {} : { description: args.description }),
+            });
+          }
+          assertActionFields("upsert_goal", "update", rec, {
+            required: ["goalId"],
+            allowed: ["goalId", "title", "description", "status"],
+          });
+          return invoke("update_goal", {
+            goalId: args.goalId,
+            ...(args.title === undefined ? {} : { title: args.title }),
+            ...(args.description === undefined ? {} : { description: args.description }),
+            ...(args.status === undefined ? {} : { status: args.status }),
+          });
+        }),
+    );
+
+    server.registerTool(
+      "add_finding",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Record a durable fact or conclusion with optional confidence/evidence. Do not paste private transcripts or scratch reasoning.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          summary: z.string(),
+          detail: z.string().optional(),
+          confidence: confidenceSchema,
+          sourceArtifactId: z.string().optional(),
+        }),
+      },
+      (args) => run("add_finding", () => invoke("add_finding", args)),
+    );
+
+    server.registerTool(
+      "correct_finding",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Record a correction successor for a finding; never edits the old assertion. Use withdraw_finding to withdraw instead.",
+        inputSchema: z.strictObject({
+          findingId: z.string(),
+          summary: z.string(),
+          reason: z.string(),
+          detail: z.string().optional(),
+          confidence: confidenceSchema,
+          sourceArtifactId: z.string().optional(),
+          evidence: z.array(findingEvidenceItemSchema).optional(),
+        }),
+      },
+      (args) => run("correct_finding", () => invoke("correct_finding", args)),
+    );
+
+    server.registerTool(
+      "withdraw_finding",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Withdraw a finding by explicit transition; the old assertion stays in history. Use correct_finding to supersede it instead.",
+        inputSchema: z.strictObject({ findingId: z.string(), reason: z.string() }),
+      },
+      (args) => run("withdraw_finding", () => invoke("withdraw_finding", args)),
+    );
+
+    server.registerTool(
+      "manage_finding_evidence",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Cite (supports/contradicts) or remove artifact evidence on a finding by action. Records a transition; never edits the old assertion.",
+        inputSchema: z.strictObject({
+          action: z.enum(["cite", "remove"]),
+          findingId: z.string().optional(),
+          artifactId: z.string().optional(),
+          relation: z.enum(FINDING_EVIDENCE_RELATIONS).optional(),
+          note: z.string().optional(),
+          evidenceId: z.string().optional(),
+        }),
+      },
+      (args) =>
+        run("manage_finding_evidence", async () => {
+          const rec = args as Record<string, unknown>;
+          if (args.action === "cite") {
+            assertActionFields("manage_finding_evidence", "cite", rec, {
+              required: ["findingId", "artifactId", "relation"],
+              allowed: ["findingId", "artifactId", "relation", "note"],
+            });
+            return invoke("cite_finding_evidence", {
+              findingId: args.findingId,
+              artifactId: args.artifactId,
+              relation: args.relation,
+              ...(args.note === undefined ? {} : { note: args.note }),
+            });
+          }
+          assertActionFields("manage_finding_evidence", "remove", rec, {
+            required: ["evidenceId"],
+            allowed: ["evidenceId"],
+          });
+          return invoke("remove_finding_evidence", { evidenceId: args.evidenceId });
+        }),
+    );
+
+    server.registerTool(
+      "add_decision",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Propose a decision; creating only proposes and does not approve it. Explicit acceptance uses accept_decision, never an automatic follow-up.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          summary: z.string(),
+          rationale: z.string().optional(),
+          status: z.enum(DECISION_STATUSES).optional(),
+          replacesDecisionId: z.string().optional(),
+        }),
+      },
+      (args) => run("add_decision", () => invoke("add_decision", args)),
+    );
+
+    server.registerTool(
+      "accept_decision",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Accept a proposed decision only as explicit approval (optional reason). Never call automatically after add_decision; approval must be deliberate.",
+        inputSchema: z.strictObject({ decisionId: z.string(), reason: z.string().optional() }),
+      },
+      (args) => run("accept_decision", () => invoke("accept_decision", args)),
+    );
+
+    server.registerTool(
+      "retire_decision",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Retire a decision by explicit transition with a reason; history is preserved and the old assertion is not edited.",
+        inputSchema: z.strictObject({ decisionId: z.string(), reason: z.string() }),
+      },
+      (args) => run("retire_decision", () => invoke("retire_decision", args)),
+    );
+
+    server.registerTool(
+      "manage_decision_basis",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Cite a finding as decision basis or remove one citation by action. Records a transition; never edits the old assertion.",
+        inputSchema: z.strictObject({
+          action: z.enum(["cite", "remove"]),
+          decisionId: z.string().optional(),
+          findingId: z.string().optional(),
+          note: z.string().optional(),
+          citationId: z.string().optional(),
+        }),
+      },
+      (args) =>
+        run("manage_decision_basis", async () => {
+          const rec = args as Record<string, unknown>;
+          if (args.action === "cite") {
+            assertActionFields("manage_decision_basis", "cite", rec, {
+              required: ["decisionId", "findingId"],
+              allowed: ["decisionId", "findingId", "note"],
+            });
+            return invoke("cite_decision_basis", {
+              decisionId: args.decisionId,
+              findingId: args.findingId,
+              ...(args.note === undefined ? {} : { note: args.note }),
+            });
+          }
+          assertActionFields("manage_decision_basis", "remove", rec, {
+            required: ["citationId"],
+            allowed: ["citationId"],
+          });
+          return invoke("remove_decision_basis", { citationId: args.citationId });
+        }),
+    );
+
+    server.registerTool(
+      "upsert_task",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Create or update shared work by action; update to its truthful current status only: in_progress when started, blocked when waiting, completed only when met. Assignee null clears.",
+        inputSchema: z.strictObject({
+          action: z.enum(["create", "update"]),
+          workspaceId: z.string().optional(),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          assignee: actorRefSchema.nullable().optional(),
+          taskId: z.string().optional(),
+          status: z.enum(TASK_STATUSES).optional(),
+        }),
+      },
+      (args) =>
+        run("upsert_task", async () => {
+          const rec = args as Record<string, unknown>;
+          if (args.action === "create") {
+            assertActionFields("upsert_task", "create", rec, {
+              required: ["workspaceId", "title"],
+              allowed: ["workspaceId", "title", "description", "assignee"],
+            });
+            if (args.assignee === null) {
+              throw new ValidationError("upsert_task action=create assignee must be an actor ref or omitted, not null", {
+                field: "assignee",
+                action: "create",
+              });
+            }
+            return invoke("create_task", {
+              workspaceId: args.workspaceId,
+              title: args.title,
+              ...(args.description === undefined ? {} : { description: args.description }),
+              ...(args.assignee === undefined ? {} : { assignee: args.assignee }),
+            });
+          }
+          assertActionFields("upsert_task", "update", rec, {
+            required: ["taskId"],
+            allowed: ["taskId", "status", "title", "description", "assignee"],
+          });
+          return invoke("update_task", {
+            taskId: args.taskId,
+            ...(args.status === undefined ? {} : { status: args.status }),
+            ...(args.title === undefined ? {} : { title: args.title }),
+            ...(args.description === undefined ? {} : { description: args.description }),
+            ...(args.assignee === undefined ? {} : { assignee: args.assignee }),
+          });
+        }),
+    );
+
+    server.registerTool(
+      "add_artifact",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Attach a stable reference (type, title, uriOrPath) to a useful output or source. Store the reference, never copied secrets or session content.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          type: z.enum(ARTIFACT_TYPES),
+          title: z.string(),
+          uriOrPath: z.string(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+        }),
+      },
+      (args) => run("add_artifact", () => invoke("add_artifact", args)),
+    );
+
+    server.registerTool(
+      "record_action",
+      {
+        annotations: WRITE_TOOL_ANNOTATIONS,
+        description:
+          "Propose, reserve, or record the outcome of one verification retry by action. Proposing records intent only; it cites evidence and a designated executor.",
+        inputSchema: z.strictObject({
+          action: z.enum(["propose", "reserve", "outcome"]),
+          workspaceId: z.string().optional(),
+          target: actionTargetSchema.optional(),
+          executor: actorRefSchema.optional(),
+          reason: z.string().optional(),
+          taskId: z.string().optional(),
+          requestKey: z.string().min(1).optional(),
+          findingIds: z.array(z.string()).optional(),
+          artifactIds: z.array(z.string()).optional(),
+          expiresAt: z.string().optional(),
+          sourceAuthorityRevision: z.string().optional(),
+          proposalId: z.string().optional(),
+          revision: z.number().int().optional(),
+          intentDigest: z.string().optional(),
+          outcome: z
+            .enum(["accepted", "definite_failure", "unknown", "reconciled_accepted", "reconciled_failure"])
+            .optional(),
+          providerRef: actionProviderRefSchema.optional(),
+          resolvesReceiptId: z.string().optional(),
+        }),
+      },
+      (args) =>
+        run("record_action", async () => {
+          const rec = args as Record<string, unknown>;
+          switch (args.action) {
+            case "propose": {
+              assertActionFields("record_action", "propose", rec, {
+                required: ["workspaceId", "target", "executor", "reason", "taskId", "requestKey"],
+                allowed: [
+                  "workspaceId",
+                  "target",
+                  "executor",
+                  "reason",
+                  "taskId",
+                  "requestKey",
+                  "findingIds",
+                  "artifactIds",
+                  "expiresAt",
+                  "sourceAuthorityRevision",
+                ],
+              });
+              return invoke("propose_action", {
+                workspaceId: args.workspaceId,
+                target: args.target,
+                executor: args.executor,
+                reason: args.reason,
+                taskId: args.taskId,
+                requestKey: args.requestKey,
+                ...(args.findingIds === undefined ? {} : { findingIds: args.findingIds }),
+                ...(args.artifactIds === undefined ? {} : { artifactIds: args.artifactIds }),
+                ...(args.expiresAt === undefined ? {} : { expiresAt: args.expiresAt }),
+                ...(args.sourceAuthorityRevision === undefined
+                  ? {}
+                  : { sourceAuthorityRevision: args.sourceAuthorityRevision }),
+              });
+            }
+            case "reserve":
+              assertActionFields("record_action", "reserve", rec, {
+                required: ["workspaceId", "proposalId", "revision", "intentDigest", "requestKey"],
+                allowed: ["workspaceId", "proposalId", "revision", "intentDigest", "requestKey"],
+              });
+              return invoke("reserve_action_execution", {
+                workspaceId: args.workspaceId,
+                proposalId: args.proposalId,
+                revision: args.revision,
+                intentDigest: args.intentDigest,
+                requestKey: args.requestKey,
+              });
+            case "outcome":
+              assertActionFields("record_action", "outcome", rec, {
+                required: ["workspaceId", "proposalId", "revision", "intentDigest", "outcome", "providerRef", "requestKey"],
+                allowed: [
+                  "workspaceId",
+                  "proposalId",
+                  "revision",
+                  "intentDigest",
+                  "outcome",
+                  "providerRef",
+                  "requestKey",
+                  "resolvesReceiptId",
+                ],
+              });
+              return invoke("record_action_outcome", {
+                workspaceId: args.workspaceId,
+                proposalId: args.proposalId,
+                revision: args.revision,
+                intentDigest: args.intentDigest,
+                outcome: args.outcome,
+                providerRef: args.providerRef,
+                requestKey: args.requestKey,
+                ...(args.resolvesReceiptId === undefined ? {} : { resolvesReceiptId: args.resolvesReceiptId }),
+              });
+          }
+        }),
+    );
+  }
+
+  if (playbookOn) {
     server.registerTool(
       "get_playbook",
       {
+        annotations: READ_TOOL_ANNOTATIONS,
         description:
-          "Return one static Campfire playbook definition by name. Read-only guidance for recording an investigation; it carries no workspace data, performs no workspace authorization, and changes no Campfire state.",
-        inputSchema: { name: z.string() },
+          "Return one static playbook definition by name: read-only guidance, no workspace data or authorization.",
+        inputSchema: z.strictObject({ name: z.string() }),
       },
       (args) => run("get_playbook", () => getPlaybook(args.name)),
     );
@@ -1008,3 +1113,4 @@ export function createCampfireMcpServer(options: CampfireMcpOptions): McpServer 
 
   return server;
 }
+

@@ -223,6 +223,12 @@ describe("FAC-001 viewer surface", () => {
         attentionStep += 1;
         return { json: async () => ({ ok: true, result: attention(attentionStep) }) };
       }
+      if (body.method === "list_needs_you") {
+        return { json: async () => ({ ok: true, result: { items: [], nextCursor: null, truncated: false, workspacesRead: 1 } }) };
+      }
+      if (body.method === "list_workspace_presence") {
+        return { json: async () => ({ ok: true, result: { workspaceId: "ws_lab", people: [] } }) };
+      }
       if (body.method === "get_action_proposal") {
         return {
           json: async () => ({

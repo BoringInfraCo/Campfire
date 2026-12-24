@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runAgentSetup, type AgentSetupInput } from "../../src/bootstrap/agent-setup.js";
+import { formatAgentSetupReport, runAgentSetup, type AgentSetupInput } from "../../src/bootstrap/agent-setup.js";
 import { runCliEntry } from "../../src/cli/index.js";
 
 let home: string;
@@ -53,6 +53,8 @@ describe("agent setup", () => {
     mkdirSync(join(home, ".codex"));
     const report = await setup();
     expect(report.ready).toBe(true);
+    expect(report.activation).toBe("configured_no_agent_read");
+    expect(formatAgentSetupReport(report)).toContain("configured_no_agent_read");
     expect(statuses(report)).toEqual({ profile: "done", connect: "done", service: "done" });
     expect(report.humanSteps[0]).toContain("Restart or reload Claude Code");
     const config = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
@@ -66,6 +68,7 @@ describe("agent setup", () => {
     await setup();
     const before = readFileSync(join(home, ".claude.json"), "utf8");
     const again = await setup({ humanName: undefined });
+    expect(again.activation).toBe("configured_no_agent_read");
     expect(statuses(again)).toEqual({ profile: "skipped", connect: "skipped", service: "skipped" });
     expect(readFileSync(join(home, ".claude.json"), "utf8")).toBe(before);
     expect(started).toBe(1);
@@ -104,6 +107,7 @@ describe("agent setup", () => {
     writeFileSync(path, foreign);
     const report = await setup();
     expect(report.ready).toBe(false);
+    expect(report.activation).toBe("not_configured");
     expect(statuses(report).connect).toBe("failed");
     expect(report.humanSteps).toEqual([]);
     expect(readFileSync(path, "utf8")).toBe(foreign);

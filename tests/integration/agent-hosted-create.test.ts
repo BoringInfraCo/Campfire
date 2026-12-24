@@ -289,8 +289,8 @@ describe("agent hosted create MCP binding", () => {
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     try {
       const created = await client.callTool({
-        name: "create_workspace",
-        arguments: { teamId: TEAM, name: "Bound", requestId: "req-mcp-1" },
+        name: "manage_workspace",
+        arguments: { action: "create", teamId: TEAM, name: "Bound", requestId: "req-mcp-1" },
       });
       const text = (created.content as Array<{ text?: string }>)[0]?.text ?? "";
       const workspace = JSON.parse(text) as CreatedWorkspace;
@@ -299,8 +299,8 @@ describe("agent hosted create MCP binding", () => {
       const identity = JSON.parse((who.content as Array<{ text?: string }>)[0]?.text ?? "") as { sessionId?: string };
       expect(identity.sessionId).toBe(workspace.sessionId);
       const goal = await client.callTool({
-        name: "create_goal",
-        arguments: { workspaceId: workspace.id, title: "Continue" },
+        name: "upsert_goal",
+        arguments: { action: "create", workspaceId: workspace.id, title: "Continue" },
       });
       expect(goal.isError).not.toBe(true);
     } finally {

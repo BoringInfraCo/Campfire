@@ -6,6 +6,7 @@
  */
 export type CampfireErrorCode =
   | "ValidationError"
+  | "UnsupportedOperation"
   | "WorkspaceNotFound"
   | "ActorNotFound"
   | "SessionNotFound"
@@ -43,6 +44,12 @@ export class CampfireError extends Error {
 export class ValidationError extends CampfireError {
   constructor(message: string, details?: Record<string, unknown>) {
     super("ValidationError", message, details);
+  }
+}
+
+export class UnsupportedOperation extends CampfireError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super("UnsupportedOperation", message, details);
   }
 }
 

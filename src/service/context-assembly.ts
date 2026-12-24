@@ -5,6 +5,7 @@
  * Ranking stays in the domain policy and the shared SQL. This file only
  * assembles the response.
  */
+import { artifactReferenceAccessibility } from "../domain/artifacts.js";
 import { CONTEXT_SCHEMA_VERSION, toContextSlice, type ChangeSummary, type ContextBudget } from "../domain/context-policy.js";
 import type { Artifact, Contribution, Decision, Finding, Goal, Task, Workspace } from "../domain/types.js";
 import type {
@@ -56,7 +57,13 @@ export function assembleWorkspaceContext(parts: OrientationAssembly): WorkspaceC
   const findings = toContextSlice(parts.findings.items, parts.findings.total, parts.findings.nextCursor);
   const tasks = toContextSlice(parts.tasks.items, parts.tasks.total, parts.tasks.nextCursor);
   const blockers = toContextSlice(parts.blockers.items, parts.blockers.total, parts.blockers.nextCursor);
-  const artifacts = toContextSlice(parts.artifacts.items, parts.artifacts.total, parts.artifacts.nextCursor);
+  // Projection-only decoration, like citations on decisions: the stored
+  // Artifact record keeps its shape, the orientation slice gains accessibility.
+  const decoratedArtifacts = parts.artifacts.items.map((artifact) => ({
+    ...artifact,
+    accessibility: artifactReferenceAccessibility(artifact.uriOrPath),
+  }));
+  const artifacts = toContextSlice(decoratedArtifacts, parts.artifacts.total, parts.artifacts.nextCursor);
   const recentChanges = toContextSlice(
     parts.recentChanges.items,
     parts.recentChanges.total,

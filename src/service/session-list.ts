@@ -78,6 +78,7 @@ export function projectAgentSessionPage(facts: SessionListFacts): AgentSessionLi
       ...(report?.expiresAt === undefined ? {} : { expiresAt: report.expiresAt }),
       ...(report?.exitCode === undefined ? {} : { exitCode: report.exitCode }),
       ...(report?.failureKind === undefined ? {} : { failureKind: report.failureKind }),
+      observed: session.externalKey !== undefined,
       shared: facts.shared?.has(session.id) ?? false,
       sharedContributionCount: contributions?.count ?? 0,
       ...(contributions?.newestPosition == null ? {} : { newestContributionPosition: contributions.newestPosition }),

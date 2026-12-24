@@ -29,6 +29,7 @@ import { V15_SQL } from "./workspace-create-session-claim-schema.js";
 import { V16_SQL } from "./agent-session-share-schema.js";
 import { V17_SQL } from "./agent-session-instruction-schema.js";
 import { CONVERSATION_SCHEMA_SQL } from "./conversation-schema.js";
+import { WORKSPACE_GITHUB_SCHEMA_SQL } from "./workspace-github-schema.js";
 
 export const CURRENT_SCHEMA_VERSION = 11;
 
@@ -251,6 +252,7 @@ export function applyMigrations(
   ensureAgentSessionShares(db);
   ensureAgentSessionInstructions(db);
   ensureWorkspaceMessages(db);
+  ensureWorkspaceGithubRepos(db);
   ensureDeviceSessionMirror(db);
 }
 
@@ -314,6 +316,14 @@ function ensureAgentSessionInstructions(db: Database.Database): void {
  */
 function ensureWorkspaceMessages(db: Database.Database): void {
   db.exec(CONVERSATION_SCHEMA_SQL);
+}
+
+/**
+ * Additive local GitHub repo binding. Idempotent and unversioned: the row
+ * stores no credential, and the published schema version stays put.
+ */
+function ensureWorkspaceGithubRepos(db: Database.Database): void {
+  db.exec(WORKSPACE_GITHUB_SCHEMA_SQL);
 }
 
 export function schemaVersion(db: Database.Database): number {

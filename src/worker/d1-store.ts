@@ -1087,6 +1087,10 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
       throw deviceMirrorIsLocal();
     },
 
+    async attachAgentSession() {
+      throw deviceMirrorIsLocal();
+    },
+
     async upsertAgentSessionRuntime(report: AgentSessionRuntimeReport) {
       await run(
         `INSERT INTO agent_session_runtime_reports
@@ -1136,6 +1140,7 @@ export function createD1Store(db: D1Database): AsyncCampfireStore {
         `INSERT INTO agent_session_shares (session_id, workspace_id, shared_by, shared_at, revoked_at)
          VALUES (?, ?, ?, ?, NULL)
          ON CONFLICT(session_id) DO UPDATE SET
+           workspace_id = excluded.workspace_id,
            shared_by = excluded.shared_by, shared_at = excluded.shared_at, revoked_at = NULL
          WHERE agent_session_shares.revoked_at IS NOT NULL`,
         share.sessionId, share.workspaceId, share.sharedBy, share.sharedAt);

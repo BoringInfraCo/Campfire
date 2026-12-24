@@ -21,7 +21,7 @@ import type { ActorRef } from "../../src/domain/types.js";
 import { dispatchCampfireMethod } from "../../src/http/dispatch.js";
 import { createRuntimeFromPath, type CampfireRuntime } from "../../src/runtime.js";
 import type { ActorContext } from "../../src/service/authorization.js";
-import { startCampfireViewer, VIEWER_READ_METHODS, type RunningViewer } from "../../src/viewer/server.js";
+import { startCampfireViewer, VIEWER_DEVICE_METHODS, VIEWER_READ_METHODS, type RunningViewer } from "../../src/viewer/server.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_JS = readFileSync(join(HERE, "../../src/viewer/static/app.js"), "utf8");
@@ -634,6 +634,8 @@ describe("SWH-001 D4 — read boundary", () => {
       "list_agent_sessions",
       "get_agent_session_watch",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
       "get_action_proposal",
       // Workspace conversation: the Viewer reads messages; it still refuses every write.
       "list_messages",
@@ -676,13 +678,17 @@ describe("SWH-001 D4 — read boundary", () => {
     expect(runtime.store.countObjects("contributions", FIXTURE.workspaces.billing)).toBe(before);
 
     // The browser never carries a token, and the client calls only allowlisted
-    // methods.
+    // reads plus the loopback-only device attach write.
     expect(APP_JS).not.toMatch(/Authorization/);
     const methods = [...APP_JS.matchAll(/api\("([a-z_]+)"/g)].map((match) => match[1]!);
     expect(methods.length).toBeGreaterThan(0);
+    const allowed = new Set<string>([...VIEWER_READ_METHODS, ...VIEWER_DEVICE_METHODS]);
     for (const method of methods) {
-      expect(VIEWER_READ_METHODS as readonly string[]).toContain(method);
+      expect(allowed.has(method), method).toBe(true);
     }
+    expect(methods.filter((method) => !(VIEWER_READ_METHODS as readonly string[]).includes(method))).toEqual([
+      "attach_device_session",
+    ]);
   });
 });
 
@@ -983,9 +989,13 @@ describe("SWH-001 D7 — bounded work", () => {
     evalIn(sandbox, 'setPerspective("mine")');
     expect(fetchCalls()).toBe(0);
 
-    // Every client call is one of the allowlisted reads.
+    // Every client call is an allowlisted read or the loopback-only device attach.
     const methods = new Set([...APP_JS.matchAll(/api\("([a-z_]+)"/g)].map((match) => match[1]!));
-    expect([...methods].every((method) => (VIEWER_READ_METHODS as readonly string[]).includes(method))).toBe(true);
+    const allowed = new Set<string>([...VIEWER_READ_METHODS, ...VIEWER_DEVICE_METHODS]);
+    expect([...methods].every((method) => allowed.has(method))).toBe(true);
+    expect([...methods].filter((method) => !(VIEWER_READ_METHODS as readonly string[]).includes(method))).toEqual([
+      "attach_device_session",
+    ]);
 
     // No new polling loop: boot() still owns the single interval.
     expect((APP_JS.match(/setInterval\(/g) ?? []).length).toBe(1);

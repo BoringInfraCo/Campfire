@@ -62,13 +62,44 @@ export async function runHarnessB(hc: HarnessClient): Promise<HarnessBResult> {
   const context = await requireOk<WorkspaceContext>(hc, "get_workspace_context", {
     workspaceId: "ws_billing_deploy",
   });
-  const workspace = await requireOk<WorkspaceView>(hc, "get_workspace", {
+  // The full-projection get_workspace tool was dropped in the MCP collapse;
+  // assemble the same view shape from context plus bounded list_records pages.
+  const taskPage = await requireOk<{ items: Task[] }>(hc, "list_records", {
     workspaceId: "ws_billing_deploy",
+    kind: "task",
+    limit: 100,
   });
+  const findingPage = await requireOk<{ items: Finding[] }>(hc, "list_records", {
+    workspaceId: "ws_billing_deploy",
+    kind: "finding",
+    limit: 100,
+  });
+  const decisionPage = await requireOk<{ items: import("../domain/types.js").Decision[] }>(hc, "list_records", {
+    workspaceId: "ws_billing_deploy",
+    kind: "decision",
+    limit: 100,
+  });
+  const artifactPage = await requireOk<{ items: Artifact[] }>(hc, "list_records", {
+    workspaceId: "ws_billing_deploy",
+    kind: "artifact",
+    limit: 100,
+  });
+  const workspace: WorkspaceView = {
+    workspace: context.workspace,
+    ...(context.goal === undefined ? {} : { goal: context.goal }),
+    participants: context.participants,
+    tasks: taskPage.items,
+    findings: findingPage.items,
+    decisions: decisionPage.items,
+    artifacts: artifactPage.items,
+    activity: [],
+    provenanceSummary: context.provenanceSummary,
+  };
   const activityPage = await requireOk<ActivityPage>(hc, "get_activity", {
     workspaceId: "ws_billing_deploy",
   });
   const activity = activityPage.items;
+  workspace.activity = activity;
 
   // The unrelated workspace must be denied. This is an expected failure and is
   // recorded rather than thrown.
@@ -90,7 +121,8 @@ export async function runHarnessB(hc: HarnessClient): Promise<HarnessBResult> {
       "Harness B could not find the outstanding 'Prepare the migration split.' task in Campfire context",
     );
   }
-  const advancedTask = await requireOk<Task>(hc, "update_task", {
+  const advancedTask = await requireOk<Task>(hc, "upsert_task", {
+    action: "update",
     taskId: outstanding.id,
     status: "in_progress",
   });

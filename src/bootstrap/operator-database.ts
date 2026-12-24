@@ -13,21 +13,29 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import Database from "better-sqlite3";
 import type { CampfireConfig } from "../config.js";
 import { CampfireError, ValidationError } from "../domain/errors.js";
 import { dispatchCampfireMethod } from "../http/dispatch.js";
 import { assertLocalWritesAllowed, isPublicationBlockedMethod, readPublicationCutover } from "../publication/state.js";
 import { createRuntime, createSnapshotRuntime, type CampfireRuntime } from "../runtime.js";
 import type { ActorContext } from "../service/authorization.js";
-import { openSqliteStore } from "../store/sqlite-store.js";
+import { openSnapshotSqliteStore, openSqliteStore } from "../store/sqlite-store.js";
 import type { CampfireStore } from "../store/store.js";
 import { loadAnyProfile } from "./profile.js";
+
+export type WorkspacePlacement = "profile" | "beside-backup" | "unknown";
 
 export interface OperatorDatabase {
   /** The configured database. A published backup is a snapshot that refuses writes. */
   runtime: CampfireRuntime;
   /** True when the configured database was already a published backup at open. */
   publishedBackup: boolean;
+  /**
+   * True when the most recent beside-backup list could not read the second
+   * database. Placement of beside-backup workspaces is then unknown, not empty.
+   */
+  besideListUnreadable?(): boolean;
   /** Run one method against the database that holds its records. Write gates apply. */
   dispatch(ctx: ActorContext, method: string, params?: Record<string, unknown>): unknown;
   close(): void;
@@ -77,9 +85,6 @@ function holdsRecords(store: CampfireStore, params: Record<string, unknown>): bo
   });
 }
 
-/** Device sessions enroll agents, so they stay with the configured database. */
-const PRIMARY_ONLY_METHODS: ReadonlySet<string> = new Set(["ensure_device_workspace", "observe_device_session"]);
-
 /** Invitations are redeemed through the HTTP API, which does not serve the second database. */
 const UNSUPPORTED_BESIDE_BACKUP: ReadonlySet<string> = new Set(["issue_enrollment_invitation", "enroll_owned_agent"]);
 
@@ -88,6 +93,14 @@ export function localOnlyWorkspaceRefusal(): ValidationError {
     "This workspace is stored only here, in the separate local database beside your published backup. It cannot be hosted or shared yet. Nothing was uploaded.",
     { field: "workspaceId", nextAction: "keep_local_workspace" },
   );
+}
+
+/** Placement annotation only: it never makes a beside-backup workspace agent-readable or invitable. */
+function annotateListPlacement(row: unknown, placement: "profile" | "beside-backup"): unknown {
+  if (row === null || typeof row !== "object" || Array.isArray(row)) return row;
+  return placement === "profile"
+    ? { ...row, placement, agentReadable: true, invitable: true }
+    : { ...row, placement, agentReadable: false, invitable: false };
 }
 
 function separateDatabaseFailure(reason: string): ValidationError {
@@ -133,13 +146,58 @@ function removeAbandonedStaging(path: string): void {
  * Only the owner's organization, team and identity are copied. No token, agent,
  * workspace or record leaves the backup.
  */
-function createLocalWorkspacesDatabase(path: string, source: CampfireStore, humanId: string): void {
+function ownerIdentity(source: CampfireStore, humanId: string) {
   const human = source.getHuman(humanId);
   const team = human === undefined ? undefined : source.getTeam(human.teamId);
   const organization = team === undefined ? undefined : source.getOrganization(team.organizationId);
   if (human === undefined || team === undefined || organization === undefined) {
     throw separateDatabaseFailure("your identity and team could not be read from the published backup");
   }
+  return { human, team, organization };
+}
+
+/**
+ * True only for a database that has been initialized (migrations applied) and
+ * holds no records in any table, such as a side file created without its owner's
+ * identity. Any data, from anyone, keeps the side database as it is.
+ */
+function isEmptyLocalWorkspacesDatabase(path: string): boolean {
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, fileMustExist: true });
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations'")
+      .all() as Array<{ name: string }>;
+    for (const { name } of tables) {
+      const quoted = `"${name.replaceAll('"', '""')}"`;
+      if (db.prepare(`SELECT 1 FROM ${quoted} LIMIT 1`).get() !== undefined) return false;
+    }
+    return tables.length > 0;
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Give an initialized-but-empty side database the owner's identity. */
+function initializeLocalIdentity(store: CampfireStore, source: CampfireStore, humanId: string): void {
+  const identity = ownerIdentity(source, humanId);
+  try {
+    store.transaction(() => {
+      if (store.getHuman(humanId) !== undefined) return;
+      store.createOrganization(identity.organization);
+      store.createTeam(identity.team);
+      store.createHuman(identity.human);
+    });
+  } catch (error) {
+    // Another process may have initialized the same empty side database first.
+    if (store.getHuman(humanId) === undefined) throw error;
+  }
+}
+
+function createLocalWorkspacesDatabase(path: string, source: CampfireStore, humanId: string): void {
+  const { human, team, organization } = ownerIdentity(source, humanId);
   // A journal without its database belongs to something else. SQLite would replay it.
   // A concurrent creation may have just linked the database and opened it.
   if (["-wal", "-journal"].some((suffix) => existsSync(`${path}${suffix}`))) {
@@ -212,8 +270,17 @@ export function openOperatorDatabase(config: CampfireConfig, env: NodeJS.Process
     let opened: CampfireRuntime | undefined;
     try {
       opened = createRuntime({ ...config, databasePath: sidePath });
-      const found = opened.store.getHuman(humanId);
       const expected = runtime.store.getHuman(humanId);
+      let found = opened.store.getHuman(humanId);
+      if (found === undefined && expected !== undefined && isEmptyLocalWorkspacesDatabase(sidePath)) {
+        if (!create) {
+          opened.close();
+          opened = undefined;
+          return undefined;
+        }
+        initializeLocalIdentity(opened.store, runtime.store, humanId);
+        found = opened.store.getHuman(humanId);
+      }
       if (found === undefined || (expected !== undefined && found.teamId !== expected.teamId)) {
         throw separateDatabaseFailure(`${sidePath} belongs to a different person or team`);
       }
@@ -227,7 +294,41 @@ export function openOperatorDatabase(config: CampfireConfig, env: NodeJS.Process
   }
 
   function targetFor(ownerId: string, method: string, params: Record<string, unknown>): CampfireRuntime {
-    if (PRIMARY_ONLY_METHODS.has(method)) return runtime;
+    if (method === "ensure_device_workspace") {
+      // Device workspaces live in the writable local database beside a published backup.
+      return publishedBackup ? openSide(ownerId, true)! : runtime;
+    }
+    if (method === "attach_device_session") {
+      // The session row moves, so the database that holds the session decides.
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+      const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : undefined;
+      const sessionInPrimary = sessionId !== undefined && runtime.store.getAgentSession(sessionId) !== undefined;
+      if (sessionInPrimary) {
+        if (workspaceId !== undefined && runtime.store.getWorkspace(workspaceId) === undefined) {
+          const other = openSide(ownerId, false);
+          if (other !== undefined && other.store.getWorkspace(workspaceId) !== undefined) {
+            throw new ValidationError(
+              "The session and target workspace are in different local databases. Nothing was moved.",
+              { field: "workspaceId", nextAction: "keep_local_workspace" },
+            );
+          }
+        }
+        return runtime;
+      }
+      const other = openSide(ownerId, false);
+      if (sessionId !== undefined && other?.store.getAgentSession(sessionId) !== undefined) {
+        // Targeting a workspace stored only in the read-only backup keeps its refusal.
+        if (
+          workspaceId !== undefined &&
+          other.store.getWorkspace(workspaceId) === undefined &&
+          runtime.store.getWorkspace(workspaceId) !== undefined
+        ) {
+          assertLocalWritesAllowed(runtime.config.databasePath, env);
+        }
+        return other;
+      }
+      return runtime;
+    }
     if (method === "create_workspace") {
       // A named workspace that the backup holds keeps its refusal.
       const named = typeof params.workspaceId === "string" && runtime.store.getWorkspace(params.workspaceId) !== undefined;
@@ -239,12 +340,16 @@ export function openOperatorDatabase(config: CampfireConfig, env: NodeJS.Process
     return other !== undefined && holdsRecords(other.store, params) ? other : runtime;
   }
 
+  let sideListUnreadable = false;
+
   /** A second database that cannot be read must not hide the workspaces in the first. */
   function besideList(ownerId: string, ctx: ActorContext): unknown[] {
+    sideListUnreadable = false;
     try {
       const other = openSide(ownerId, false);
       return other === undefined ? [] : dispatchCampfireMethod(other.service, ctx, "list_workspaces", {}) as unknown[];
     } catch (error) {
+      sideListUnreadable = true;
       console.error(`[campfire] ${error instanceof Error ? error.message : "The separate local database could not be read."}`);
       return [];
     }
@@ -260,7 +365,13 @@ export function openOperatorDatabase(config: CampfireConfig, env: NodeJS.Process
       if (isPublicationBlockedMethod(method)) assertLocalWritesAllowed(target.config.databasePath, env);
       const result = dispatchCampfireMethod(target.service, ctx, method, params);
       if (method !== "list_workspaces" || owner === undefined) return result;
-      return [...(result as unknown[]), ...besideList(owner, ctx)];
+      return [
+        ...(result as unknown[]).map((row) => annotateListPlacement(row, "profile")),
+        ...besideList(owner, ctx).map((row) => annotateListPlacement(row, "beside-backup")),
+      ];
+    },
+    besideListUnreadable() {
+      return sideListUnreadable;
     },
     close() {
       side?.close();
@@ -269,16 +380,39 @@ export function openOperatorDatabase(config: CampfireConfig, env: NodeJS.Process
   };
 }
 
-/** True when the workspace exists only in the database beside the published backup. */
+/** True when the workspace exists, and is readable, only beside the published backup. */
 export function isWorkspaceBesideBackup(workspaceId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const profile = loadAnyProfile(env);
-  if (profile === undefined || profile.mode === "remote") return false;
-  const path = localWorkspacesDatabasePath(profile.databasePath);
-  if (!existsSync(path)) return false;
-  const store = openSqliteStore(path);
+  return workspacePlacement(workspaceId, env) === "beside-backup";
+}
+
+/** True/false when the database at `path` can be read; undefined when it cannot. */
+function holdsWorkspace(path: string, workspaceId: string): boolean | undefined {
+  let store: CampfireStore | undefined;
   try {
+    store = openSnapshotSqliteStore(path);
     return store.getWorkspace(workspaceId) !== undefined;
+  } catch {
+    return undefined;
   } finally {
-    store.close();
+    store?.close();
   }
+}
+
+/**
+ * Where a workspace is stored, from the profile's databases alone.
+ *
+ * `"unknown"` when neither database holds it, when there is no local profile,
+ * or when a database that must be read cannot be opened — an unreadable
+ * beside-backup database means unknown placement, never an empty list. Reads
+ * go through a snapshot, so neither file is migrated or rewritten.
+ */
+export function workspacePlacement(workspaceId: string, env: NodeJS.ProcessEnv = process.env): WorkspacePlacement {
+  const profile = loadAnyProfile(env);
+  if (profile === undefined || profile.mode === "remote") return "unknown";
+  const inProfile = holdsWorkspace(profile.databasePath, workspaceId);
+  if (inProfile === true) return "profile";
+  if (inProfile === undefined) return "unknown";
+  const sidePath = localWorkspacesDatabasePath(profile.databasePath);
+  if (!existsSync(sidePath)) return "unknown";
+  return holdsWorkspace(sidePath, workspaceId) === true ? "beside-backup" : "unknown";
 }

@@ -139,7 +139,7 @@ import {
   type ReadRecipe,
 } from "../catalog/capability-search.js";
 import { getPlaybook, listPlaybooks, playbookEnabled, type PlaybookDefinition } from "../playbooks/index.js";
-import { diagnoseHosted, diagnoseLocal } from "../bootstrap/doctor.js";
+import { diagnoseBesideBackup, diagnoseHosted, diagnoseLocal } from "../bootstrap/doctor.js";
 import type { DoctorReport } from "../bootstrap/doctor.js";
 import { buildHandoff, formatHandoff } from "../bootstrap/handoff.js";
 import { formatOnboardReceipt, onboardInstallation, type OnboardReceipt } from "../bootstrap/onboard.js";
@@ -187,7 +187,7 @@ import {
 import { maybeReportPackageManagerInstall } from "../telemetry/install-method.js";
 import { loadTelemetryState, resolveTelemetryPreference, setTelemetryEnabled } from "../telemetry/state.js";
 import { assertLocalWritesAllowed, formatPublicationReceipt, readPublicationState, savePublicationState } from "../publication/state.js";
-import { isWorkspaceBesideBackup, localOnlyWorkspaceRefusal, openOperatorDatabase, type OperatorDatabase } from "../bootstrap/operator-database.js";
+import { isWorkspaceBesideBackup, localOnlyWorkspaceRefusal, openOperatorDatabase, workspacePlacement, type OperatorDatabase } from "../bootstrap/operator-database.js";
 import { publicationReceiptView, publishWorkspace } from "../publication/publish.js";
 import { recoverPublication } from "../publication/client.js";
 import { randomRecoverySecret } from "../publication/digest.js";
@@ -208,6 +208,20 @@ import { readBridgeOperatorToken, readWebhookBridgeConfig } from "../bridge/conf
 import { collectBridgeReport, formatBridgeReport, type BridgeReport } from "../bridge/report.js";
 import { harnessesMatch } from "../domain/session-runtime.js";
 import { createRuntime } from "../runtime.js";
+import {
+  GithubReadError,
+  listGithubChecks,
+  listGithubPulls,
+  readGithubRepo,
+  readGithubStatus,
+  readPullHead,
+} from "../integrations/github-read.js";
+import {
+  deleteWorkspaceGithubBinding,
+  readWorkspaceGithubBinding,
+  workspaceExists,
+  writeWorkspaceGithubBinding,
+} from "../store/workspace-github-store.js";
 import { openReadonlySqliteStore } from "../store/sqlite-store.js";
 import type {
   ActionProposalPage,
@@ -302,6 +316,31 @@ interface CliBackend {
   store?: CampfireStore;
   service?: CampfireService;
   call(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Local operator backend only: the last beside-backup list could not be read. */
+  besideListUnreadable?: () => boolean;
+}
+
+const BESIDE_BACKUP_PLACEMENT_LINE =
+  "Stored only beside your published backup — your agent cannot read this workspace and it cannot be invited/hosted yet.";
+
+interface PlacementAnnotations {
+  placement: "profile" | "beside-backup";
+  agentReadable: boolean;
+  invitable: boolean;
+}
+
+/** Annotation only: placement never makes a beside-backup workspace agent-readable or invitable. */
+function placementAnnotations(workspaceId: string): PlacementAnnotations | undefined {
+  const placement = workspacePlacement(workspaceId);
+  if (placement === "unknown") return undefined;
+  return placement === "profile"
+    ? { placement, agentReadable: true, invitable: true }
+    : { placement, agentReadable: false, invitable: false };
+}
+
+function withPlacement<T>(result: T, annotations: PlacementAnnotations | undefined): T {
+  if (annotations === undefined || result === null || typeof result !== "object") return result;
+  return { ...(result as Record<string, unknown>), ...annotations } as T;
 }
 
 /**
@@ -393,6 +432,7 @@ async function withBackend<T>(
       identity: bound,
       store: local.runtime.store,
       service: local.runtime.service,
+      besideListUnreadable: () => local.besideListUnreadable?.() ?? false,
       call: measuredCall((method, params) => Promise.resolve(local.dispatch(bound.ctx, method, params ?? {}))),
     };
     return await fn(backend);
@@ -638,7 +678,20 @@ function formatSuggestedNextAction(action: SuggestedNextAction): string {
   if (action.kind === "none") {
     return "none";
   }
-  return joinFields(action.kind, action.id, action.summary, `(${action.reason})`);
+  const lines = [joinFields(action.kind, action.id, action.summary, `(${action.reason})`)];
+  if (action.basisDecisionId !== undefined) {
+    lines.push(`basis decision ${action.basisDecisionId}`);
+  }
+  if (action.basisRationale !== undefined) {
+    lines.push(`basis rationale ${action.basisRationale}`);
+  }
+  if (action.evidenceArtifactIds !== undefined && action.evidenceArtifactIds.length > 0) {
+    lines.push(`evidence artifacts ${action.evidenceArtifactIds.join(", ")}`);
+  }
+  if (action.contributionHint !== undefined) {
+    lines.push(`hint ${action.contributionHint}`);
+  }
+  return lines.join("\n  ");
 }
 
 function section(title: string, lines: string[]): string[] {
@@ -1213,6 +1266,14 @@ async function cmdDoctor(parsed: ParsedArgs): Promise<void> {
     printDoctor(report, asJson, { workspaceId, harness });
     return;
   }
+  // A workspace stored only beside the published backup is not missing: no
+  // agent token reaches it, so say so before the profile-database checks.
+  // An explicit --db/CAMPFIRE_DB names one database, where operator placement
+  // does not apply.
+  if (!process.env.CAMPFIRE_DB?.trim() && workspacePlacement(workspaceId) === "beside-backup") {
+    printDoctor(diagnoseBesideBackup(), asJson, { workspaceId, harness });
+    return;
+  }
   const config = loadConfig();
   ensureParentDir(config.databasePath);
   const runtime = createRuntime(config);
@@ -1450,6 +1511,11 @@ async function cmdPreflight(parsed: ParsedArgs, argv: string[]): Promise<void> {
 async function cmdList(argv: string[]): Promise<void> {
   await withBackend(argv, async (backend) => {
     printJson(await backend.call("list_workspaces", {}));
+    if (backend.besideListUnreadable?.() === true) {
+      console.error(
+        "Note: workspaces stored only beside your published backup could not be listed because the separate local database could not be read. Their placement is unknown, not empty.",
+      );
+    }
   });
 }
 
@@ -1464,9 +1530,13 @@ async function cmdShow(parsed: ParsedArgs, argv: string[]): Promise<void> {
     });
   }
   await withBackend(argv, async (backend) => {
+    // Placement is a local-profile fact; a remote backend has no local store
+    // to ask, and its result stays unannotated.
+    const annotations = backend.store === undefined ? undefined : placementAnnotations(workspaceId);
+    const besideLine = annotations?.placement === "beside-backup" ? `\n${BESIDE_BACKUP_PLACEMENT_LINE}` : "";
     if (full) {
       const view = (await backend.call("get_workspace", { workspaceId })) as WorkspaceView;
-      emitResult(view, mode, formatFullView);
+      emitResult(withPlacement(view, annotations), mode, (value) => `${formatFullView(value)}${besideLine}`);
       return;
     }
     const params: Record<string, unknown> = { workspaceId };
@@ -1476,7 +1546,7 @@ async function cmdShow(parsed: ParsedArgs, argv: string[]): Promise<void> {
     const context = (await backend.call("get_workspace_context", params)) as WorkspaceContext;
     // The service object already carries workspace, alignment, currentWork,
     // the orientation hint, and the since projection.
-    emitResult(context, mode, (value) => formatOrientation(value, since));
+    emitResult(withPlacement(context, annotations), mode, (value) => `${formatOrientation(value, since)}${besideLine}`);
   });
 }
 
@@ -1902,6 +1972,17 @@ function formatAttention(result: AttentionResult): string {
   if (result.nextCursor !== undefined) lines.push(`nextCursor ${stripTerminalControls(result.nextCursor)}`);
   if (result.catchUp.status === "partial" && result.catchUp.toCursor !== undefined) lines.push(`toCursor ${stripTerminalControls(result.catchUp.toCursor)}`);
   return lines.join("\n");
+}
+
+async function cmdNeedsYou(parsed: ParsedArgs, argv: string[]): Promise<void> {
+  const limit = optionalPositiveInt(parsed.flags, "limit");
+  const cursor = optionalFlag(parsed.flags, "cursor");
+  await withBackend(argv, async (backend) => {
+    const params: Record<string, unknown> = {};
+    if (limit !== undefined) params.limit = limit;
+    if (cursor !== undefined) params.cursor = cursor;
+    printJson(await backend.call("list_needs_you", params));
+  });
 }
 
 async function cmdAttention(parsed: ParsedArgs, argv: string[]): Promise<void> {
@@ -2334,7 +2415,16 @@ async function cmdCreateWorkspace(parsed: ParsedArgs, argv: string[]): Promise<v
   }
   await withBackend(argv, async (backend) => {
     const teamId = explicitTeamId ?? await actingTeamId(backend);
-    printJson(await backend.call("create_workspace", { teamId, name, description }));
+    const created = await backend.call("create_workspace", { teamId, name, description });
+    // This command's output is JSON in both modes, so placement travels in the
+    // object; there is no separate human rendering to add a line to.
+    const createdId =
+      created !== null && typeof created === "object" && typeof (created as { id?: unknown }).id === "string"
+        ? (created as { id: string }).id
+        : undefined;
+    const annotations =
+      createdId === undefined || backend.store === undefined ? undefined : placementAnnotations(createdId);
+    printJson(withPlacement(created, annotations));
   }, placement === "local" ? { forceLocal: true } : undefined);
 }
 
@@ -2356,9 +2446,18 @@ async function actingTeamId(backend: CliBackend): Promise<string> {
 
 async function cmdUpdateWorkspace(parsed: ParsedArgs, argv: string[]): Promise<void> {
   const workspaceId = requirePositional(parsed, "workspaceId");
-  const status = requireEnum(requireFlag(parsed.flags, "status"), WORKSPACE_STATUSES, "status");
+  const name = optionalFlag(parsed.flags, "name");
+  const statusFlag = optionalFlag(parsed.flags, "status");
+  if (name === undefined && statusFlag === undefined) {
+    throw new ValidationError("Provide --name or --status", { field: "name" });
+  }
+  const status = statusFlag === undefined ? undefined : requireEnum(statusFlag, WORKSPACE_STATUSES, "status");
   await withBackend(argv, async (backend) => {
-    printJson(await backend.call("update_workspace", { workspaceId, status }));
+    printJson(await backend.call("update_workspace", {
+      workspaceId,
+      ...(name === undefined ? {} : { name }),
+      ...(status === undefined ? {} : { status }),
+    }));
   });
 }
 
@@ -4091,6 +4190,115 @@ function formatActionReceipt(receipt: ActionReceipt): string {
   ].join("\n");
 }
 
+const GITHUB_SUBCOMMANDS = ["status", "repo", "connect-repo", "disconnect-repo", "pulls", "checks"] as const;
+type GithubSubcommand = (typeof GITHUB_SUBCOMMANDS)[number];
+
+function githubDatabasePath(): string {
+  return loadConfig().databasePath;
+}
+
+function requireGithubWorkspace(parsed: ParsedArgs): string {
+  const workspaceId = requireFlag(parsed.flags, "workspace");
+  if (!workspaceExists(githubDatabasePath(), workspaceId)) {
+    throw new ValidationError(`Workspace ${workspaceId} was not found.`, { field: "workspace" });
+  }
+  return workspaceId;
+}
+
+function requireBoundRepo(workspaceId: string) {
+  const binding = readWorkspaceGithubBinding(githubDatabasePath(), workspaceId);
+  if (binding === undefined) {
+    throw new ValidationError("This workspace has no GitHub repository bound.", { field: "workspace" });
+  }
+  return binding;
+}
+
+function rethrowGithub(error: unknown): never {
+  if (error instanceof GithubReadError) {
+    throw new ValidationError(error.message, { field: "github", code: error.code });
+  }
+  throw error;
+}
+
+async function cmdGithub(parsed: ParsedArgs): Promise<void> {
+  const mode = commandOutput(parsed);
+  const requested = parsed.positionals[0];
+  const subcommand = GITHUB_SUBCOMMANDS.find((name) => name === requested) as GithubSubcommand | undefined;
+  if (subcommand === undefined) {
+    throw new ValidationError(
+      `Unknown github subcommand: ${requested === undefined ? "(none)" : requested}. Run campfire github --help.`,
+      { field: "github" },
+    );
+  }
+  try {
+    if (subcommand === "status") {
+      const status = readGithubStatus();
+      emitResult(status, mode, (value) =>
+        value.connected
+          ? `GitHub is connected as ${value.login}.`
+          : (value.reason ?? "GitHub is not connected."),
+      );
+      return;
+    }
+    const workspaceId = requireGithubWorkspace(parsed);
+    if (subcommand === "repo") {
+      const binding = readWorkspaceGithubBinding(githubDatabasePath(), workspaceId);
+      const result = binding === undefined
+        ? { workspaceId, bound: false }
+        : { workspaceId, bound: true, repository: binding.repository, repositoryId: binding.repositoryId, defaultBranch: binding.defaultBranch };
+      emitResult(result, mode, (value) =>
+        value.bound ? `${value.repository} is bound to this workspace.` : "No GitHub repository is bound.",
+      );
+      return;
+    }
+    if (subcommand === "connect-repo") {
+      assertLocalWritesAllowed(githubDatabasePath());
+      const repo = requireFlag(parsed.flags, "repo");
+      const verified = readGithubRepo(repo);
+      const binding = writeWorkspaceGithubBinding(githubDatabasePath(), workspaceId, verified);
+      emitResult(
+        { workspaceId, bound: true, repository: binding.repository, repositoryId: binding.repositoryId, defaultBranch: binding.defaultBranch },
+        mode,
+        (value) => `Bound ${value.repository} to this workspace.`,
+      );
+      return;
+    }
+    if (subcommand === "disconnect-repo") {
+      assertLocalWritesAllowed(githubDatabasePath());
+      deleteWorkspaceGithubBinding(githubDatabasePath(), workspaceId);
+      emitResult({ workspaceId, bound: false }, mode, () => "Removed the GitHub repository binding.");
+      return;
+    }
+    const binding = requireBoundRepo(workspaceId);
+    if (subcommand === "pulls") {
+      const pulls = listGithubPulls(binding.repository);
+      emitResult(
+        { workspaceId, repository: binding.repository, pulls },
+        mode,
+        (value) => value.pulls.length === 0
+          ? `No open pull requests on ${value.repository}.`
+          : value.pulls.map((pull) => `#${pull.number} ${pull.title} · ${pull.checkState}`).join("\n"),
+      );
+      return;
+    }
+    const prRaw = optionalFlag(parsed.flags, "pr");
+    const ref = prRaw === undefined ? binding.defaultBranch : readPullHead(binding.repository, Number(prRaw));
+    if (prRaw !== undefined && (!Number.isInteger(Number(prRaw)) || Number(prRaw) < 1)) {
+      throw new ValidationError("--pr must be a positive integer", { field: "pr" });
+    }
+    const checks = listGithubChecks(binding.repository, ref);
+    emitResult(
+      { workspaceId, repository: binding.repository, ref, checks },
+      mode,
+      (value) => value.checks.length === 0
+        ? `No checks on ${value.repository} ${value.ref}.`
+        : value.checks.map((check) => `${check.name} · ${check.conclusion || check.status}`).join("\n"),
+    );
+  } catch (error) {
+    rethrowGithub(error);
+  }
+}
+
 async function cmdActions(parsed: ParsedArgs, argv: string[]): Promise<void> {
   const mode = commandOutput(parsed);
   const requested = parsed.positionals[0];
@@ -4236,11 +4444,13 @@ export const CLI_COMMAND_HANDLERS: Record<CliCommand, CliHandler> = {
   recall: (parsed, argv) => cmdRecall(parsed, argv),
   "memory-health": (parsed, argv) => cmdMemoryHealth(parsed, argv),
   attention: (parsed, argv) => cmdAttention(parsed, argv),
+  "needs-you": (parsed, argv) => cmdNeedsYou(parsed, argv),
   "handoff-packet": (parsed, argv) => cmdHandoffPacket(parsed, argv),
   findings: (parsed, argv) => cmdFindings(parsed, argv),
   tasks: (parsed, argv) => cmdTasks(parsed, argv),
   artifacts: (parsed, argv) => cmdArtifacts(parsed, argv),
   actions: (parsed, argv) => cmdActions(parsed, argv),
+  github: (parsed) => cmdGithub(parsed),
   changes: (parsed, argv) => cmdChanges(parsed, argv),
   inspect: (parsed, argv) => cmdInspect(parsed, argv),
   capabilities: (parsed) => cmdCapabilities(parsed),

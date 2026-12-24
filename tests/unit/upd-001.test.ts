@@ -10,7 +10,7 @@ import { runCliEntry } from "../../src/cli/index.js";
 import { installedCampfireVersion } from "../../src/bootstrap/version.js";
 import { startCampfireHttpServer } from "../../src/http/server.js";
 import { createRuntimeFromPath } from "../../src/runtime.js";
-import { startCampfireViewer } from "../../src/viewer/server.js";
+import { VIEWER_READ_METHODS, startCampfireViewer } from "../../src/viewer/server.js";
 import { setOwnedCampfireService } from "../../src/cli/service-owner.js";
 import { runUpdateCommand } from "../../src/cli/update-command.js";
 import { UPDATE_CHECK_MAX_AGE_MS } from "../../src/update/cache.js";
@@ -561,7 +561,7 @@ describe("UPD-001 version flag", () => {
 });
 
 describe("UPD-001 health", () => {
-  it("reports only the installed version from the local API and Viewer", async () => {
+  it("reports the installed version from the local API and version plus operations from the Viewer", async () => {
     const dir = tempDir();
     const runtime = createRuntimeFromPath(join(dir, "campfire.db"));
     const http = await startCampfireHttpServer({ runtime, host: "127.0.0.1", port: 0 });
@@ -579,7 +579,7 @@ describe("UPD-001 health", () => {
       expect(denied.status).toBe(405);
       const viewed = await fetch(`${viewer.url}/health`);
       expect(viewed.status).toBe(200);
-      expect(await viewed.json()).toEqual({ version });
+      expect(await viewed.json()).toEqual({ version, operations: [...VIEWER_READ_METHODS] });
       const foreign = await new Promise<number>((resolve, reject) => {
         const target = new URL(`${viewer.url}/health`);
         const req = httpRequest({

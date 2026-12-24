@@ -74,6 +74,12 @@ describe("worker fetch handler (sync service)", () => {
     expect(fetched).toEqual(["/campfire/install.sh", "/campfire/v1.1.0/install.sh"]);
   });
 
+  it("returns UnsupportedOperation for an unknown method", async () => {
+    const result = await post("/v1/call", FIXTURE.tokens.sergio, "not_a_campfire_method");
+    expect(result.status).toBe(400);
+    expect(result.body).toEqual({ ok: false, error: "UnsupportedOperation", message: "Unknown method: not_a_campfire_method" });
+  });
+
   it("returns whoami for a valid token", async () => {
     const result = await post("/v1/call", FIXTURE.tokens.sergio, "whoami");
     expect(result.status).toBe(200);

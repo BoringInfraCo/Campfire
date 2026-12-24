@@ -15,6 +15,7 @@ const NO_NEW_MESSAGE = "No new activity since you were here.";
 
 const els = {
   whoami: document.getElementById("whoami"),
+  presenceChip: document.getElementById("presence-chip"),
   error: document.getElementById("error"),
   workspace: document.getElementById("workspace"),
   generatedViewLink: document.getElementById("generated-view-link"),
@@ -73,6 +74,9 @@ const els = {
   historyNext: document.getElementById("history-next"),
   panelBack: document.getElementById("panel-back"),
   rowFilter: document.getElementById("row-filter"),
+  sessionsCoverage: document.getElementById("sessions-coverage"),
+  sessionsNotice: document.getElementById("sessions-notice"),
+  sessionsList: document.getElementById("sessions-list"),
 };
 
 const state = {
@@ -120,6 +124,7 @@ const state = {
     sources: null,
     people: null,
     changes: null,
+    sessions: null,
   },
   workPage: null,
   peoplePage: null,
@@ -130,6 +135,21 @@ const state = {
   peopleGen: 0,
   detailGen: 0,
   historyGen: 0,
+  inbox: null,
+  inboxFailed: false,
+  inboxFailureText: "",
+  inboxSource: "",
+  presence: null,
+  presenceSource: "",
+  watch: null,
+  watchGen: 0,
+  sessions: emptySessionsState(),
+  sessionsGen: 0,
+  sessionsSeq: 0,
+  sessionsAppliedSeq: 0,
+  sessionAttach: null,
+  sessionAttachGen: 0,
+  sessionNotice: "",
 };
 
 let gen = 0;
@@ -788,6 +808,7 @@ function resetSelection() {
     sources: null,
     people: null,
     changes: null,
+    sessions: null,
   };
   state.workPage = null;
   state.peoplePage = null;
@@ -798,6 +819,9 @@ function resetSelection() {
   state.peopleGen += 1;
   state.detailGen += 1;
   state.historyGen += 1;
+  state.watch = null;
+  state.watchGen += 1;
+  resetSessionsState();
 }
 
 function ensureWorkspace(list) {
@@ -829,6 +853,7 @@ function renderHeader() {
   if (els.whoami) {
     els.whoami.textContent = me ? `${actorName(me)}  ${me.actorType || ""}`.trim() : "";
   }
+  renderPresenceChip();
   if (els.error) {
     if (state.error) {
       els.error.hidden = false;
@@ -1984,7 +2009,17 @@ function renderOrientation(homeEls = els, homeState = state) {
   renderAlignment(homeEls.alignment, deriveAlignment(homeState.context), homeState.context);
   renderOwnedNote(homeState);
   const filterQuery = String(homeState.rowFilter || "").trim().toLowerCase();
-  if (facAttentionActive(homeState)) {
+  if (homeState.inbox && Array.isArray(homeState.inbox.items)) {
+    renderInboxList(homeEls.needsYou, homeEls.needsYouTitle);
+    const result = facAttentionActive(homeState) ? homeState.attention : null;
+    const teamItems = result ? facCuesInOrder(result, "team").map(facCueItem) : deriveNeedsAttention(homeState.context);
+    const matchesTeam = (item) => `${item.id} ${item.cueId || ""} ${item.summary} ${item.reason}`.toLowerCase().includes(filterQuery);
+    const shownTeam = filterQuery ? teamItems.filter(matchesTeam) : teamItems;
+    const teamEmpty = "No team cue in this page.";
+    if (filterQuery && teamItems.length && !shownTeam.length) renderFilterMiss(homeEls.needsAttention, "");
+    else if (result) renderFacPanel(homeEls.needsAttention, homeEls.needsAttentionTitle, `Needs Attention  ${teamItems.length}`, shownTeam, teamEmpty, "");
+    else renderAttentionList(homeEls.needsAttention, shownTeam, attentionEmptyText(coverage), coverageText);
+  } else if (facAttentionActive(homeState)) {
     const result = homeState.attention;
     const notes = facNotesHtml(result);
     const youItems = facCuesInOrder(result, "you").map(facCueItem);
@@ -2154,7 +2189,7 @@ function renderStream() {
   }
 }
 
-const NAV_SECTIONS = ["overview", "attention", "work", "decisions", "sources", "people", "changes"];
+const NAV_SECTIONS = ["overview", "attention", "work", "decisions", "sources", "people", "changes", "sessions"];
 const WORK_PAGE_LIMIT = 20;
 const PEOPLE_PAGE_LIMIT = 20;
 const HISTORY_PAGE_LIMIT = 10;
@@ -2359,7 +2394,9 @@ function renderOverview() {
   const title = goal ? visibleText(strField(goal.title)) : "";
   if (title) parts.push(`<div class="ogroup"><div class="ogroup-label">Goal</div><div>${esc(title)}</div></div>`);
   const team = state.perspective === "team";
-  if (facAttentionActive(state)) {
+  if (!team && state.inbox && Array.isArray(state.inbox.items)) {
+    parts.push(`<div>Needs You · ${inboxItems().length} shown</div>`);
+  } else if (facAttentionActive(state)) {
     const label = team ? "Needs Attention" : "Needs You";
     const text = team ? String(facCuesInOrder(state.attention, "team").length) : facNeedsYouText(state.attention);
     parts.push(`<div>${esc(label)} · ${esc(text)}</div>`);
@@ -2421,6 +2458,14 @@ function idsInSection(section) {
     );
   }
   if (section === "attention") {
+    if (state.perspective !== "team" && state.inbox && Array.isArray(state.inbox.items)) {
+      const ids = [];
+      for (const item of inboxItems()) {
+        ids.push(inboxItemKey(item));
+        ids.push(strField(item.id));
+      }
+      return ids;
+    }
     if (facAttentionActive(state)) {
       const audience = state.perspective === "team" ? "team" : "you";
       return facCuesInOrder(state.attention, audience).map((cue) => strField(cue.subjectId));
@@ -2553,6 +2598,12 @@ function sourceHeadingHtml(kind, record, fallbackId) {
     const status = isRecord(record) ? strField(record.status) : "";
     return `<div class="detail-identity"><span class="record-id">ACTION_PROPOSAL ${esc(id)}</span><span class="detail-state">${esc(status || "recorded")}</span></div><h2>Proposal awaiting review by an owner</h2>`;
   }
+  if (kind === "shared_session") {
+    const id = isRecord(record) ? strField(record.id, fallbackId) : strField(fallbackId);
+    const label = isRecord(record) ? watchStateLabel(record.watchState, record.runtime) : "disconnected";
+    const title = isRecord(record) ? visibleText(strField(record.title, id)) : "Shared session";
+    return `<div class="detail-identity"><span class="record-id">SHARED SESSION ${esc(id)}</span><span class="detail-state">${esc(label)}</span></div><h2>${esc(title)}</h2><p class="detail-summary">Watch shows Core state and recorded activity. It does not show a transcript, terminal, or composer.</p>`;
+  }
   if (!isRecord(record)) return `<div class="detail-identity"><span class="record-id">${esc(fallbackId || "")}</span></div><h2>Selected record</h2>`;
   const actor = isRecord(record.actor) ? record.actor : {};
   const id = strField(record.id, actor.actorId, fallbackId);
@@ -2569,6 +2620,13 @@ function sourceRecordHtml(kind, record, findings = []) {
   if (kind === "action_proposal") {
     const status = strField(record.status);
     return `<section class="detail-panel" data-detail-panel="overview"><h3>Record at a glance</h3>${sourceFactHtml("Record state", status)}<p class="source-note">This is a recorded proposal. The Viewer does not show its body, target, or receipt.</p></section><section class="detail-panel" data-detail-panel="sources"><h3>Recorded sources</h3><p class="empty">No proposal payload is shown in this read.</p></section>`;
+  }
+  if (kind === "shared_session") {
+    const label = watchStateLabel(record.watchState, record.runtime);
+    const owner = isRecord(record.owner) ? `${strField(record.owner.name, record.owner.id)}` : "";
+    const agent = isRecord(record.agent) ? `${strField(record.agent.name, record.agent.id)}` : "";
+    const task = isRecord(record.task) ? `${strField(record.task.title, record.task.id)}` : "no task recorded";
+    return `<section class="detail-panel" data-detail-panel="overview"><h3>Session watch</h3>${sourceFactHtml("Watch state", label)}${sourceFactHtml("Owner", owner)}${sourceFactHtml("Agent", agent)}${sourceFactHtml("Task", task)}${sourceDateFactHtml("Started", strField(record.startedAt))}${sourceDateFactHtml("Ended", strField(record.endedAt))}<p class="source-note">Disconnected or expired sessions are not live. This Viewer has no composer and does not show transcript or terminal text.</p></section><section class="detail-panel" data-detail-panel="sources"><h3>Recorded activity</h3>${watchActivityHtml(record.activity)}</section>`;
   }
   const overview = [];
   const sources = [];
@@ -2843,11 +2901,45 @@ async function loadMissingFindings(gen, workspaceId, decision) {
   }
 }
 
-async function selectRecord(kind, id) {
+async function selectRecord(kind, id, workspaceId) {
   if (!id) return;
   state.focusOriginId = id;
-  if (state.sectionSelection) state.sectionSelection[state.section] = id;
+  if (state.sectionSelection) {
+    const inboxMatch = inboxItems().find((item) => strField(item.id) === id && (!workspaceId || strField(item.workspaceId) === workspaceId));
+    state.sectionSelection[state.section] = inboxMatch ? inboxItemKey(inboxMatch) : id;
+  }
   state.selectionLost = null;
+  if (kind === "shared_session") {
+    const gen = ++state.detailGen;
+    state.historyGen += 1;
+    state.history = null;
+    state.layer = "source";
+    state.detailTab = "overview";
+    const ws = strField(workspaceId, state.workspaceId);
+    state.detail = { id, kind, workspaceId: ws, record: null, loading: true, error: null, method: "get_agent_session_watch" };
+    render();
+    focusDetailOnNarrow();
+    try {
+      const watch = await watchSharedSession(ws, id);
+      if (gen !== state.detailGen || !state.detail || state.detail.id !== id) return;
+      state.watch = watch;
+      state.detail = {
+        id,
+        kind,
+        workspaceId: ws,
+        record: watchRecordFromPayload(watch),
+        loading: false,
+        error: null,
+        method: "get_agent_session_watch",
+      };
+    } catch (err) {
+      if (gen !== state.detailGen || !state.detail || state.detail.id !== id) return;
+      state.detail.loading = false;
+      state.detail.error = err.message || String(err);
+    }
+    if (gen === state.detailGen) render();
+    return;
+  }
   if (kind === "human") {
     state.layer = "list";
     state.historyGen += 1;
@@ -2867,16 +2959,16 @@ async function selectRecord(kind, id) {
   state.citedFindings = Object.create(null);
   render();
   focusDetailOnNarrow();
-  if (!state.workspaceId) return;
-  const workspaceId = state.workspaceId;
-  if (full) {
-    if (kind === "decision" && local) void loadMissingFindings(gen, workspaceId, local);
+  const recordWorkspaceId = strField(workspaceId, state.workspaceId);
+  if (!recordWorkspaceId) return;
+  if (full && recordWorkspaceId === state.workspaceId) {
+    if (kind === "decision" && local) void loadMissingFindings(gen, recordWorkspaceId, local);
     return;
   }
   if (kind === "action_proposal") {
     try {
-      const proposal = await api("get_action_proposal", { workspaceId, proposalId: id });
-      if (gen !== state.detailGen || state.workspaceId !== workspaceId || !state.detail || state.detail.id !== id) return;
+      const proposal = await api("get_action_proposal", { workspaceId: recordWorkspaceId, proposalId: id });
+      if (gen !== state.detailGen || !state.detail || state.detail.id !== id) return;
       const record = isRecord(proposal) && isRecord(proposal.proposal) ? proposal.proposal : proposal;
       state.detail = {
         id,
@@ -2900,10 +2992,10 @@ async function selectRecord(kind, id) {
     return;
   }
   try {
-    const record = await api(`get_${kind}`, { workspaceId, [`${kind}Id`]: id });
-    if (gen !== state.detailGen || state.workspaceId !== workspaceId || !state.detail || state.detail.id !== id) return;
+    const record = await api(`get_${kind}`, { workspaceId: recordWorkspaceId, [`${kind}Id`]: id });
+    if (gen !== state.detailGen || !state.detail || state.detail.id !== id) return;
     state.detail = { id, kind, record, loading: false, error: null, method: `get_${kind}` };
-    if (kind === "decision") void loadMissingFindings(gen, workspaceId, record);
+    if (kind === "decision") void loadMissingFindings(gen, recordWorkspaceId, record);
   } catch (err) {
     if (gen !== state.detailGen || !state.detail || state.detail.id !== id) return;
     state.detail.loading = false;
@@ -3040,6 +3132,22 @@ function seedSectionPreview() {
   let id = "";
   let record = null;
   if (state.section === "attention") {
+    if (state.perspective !== "team" && state.inbox && Array.isArray(state.inbox.items)) {
+      const rows = inboxItems();
+      const first = pick(
+        rows,
+        (row) => matchesRowFilter(`${strField(row.workspaceName)} ${strField(row.id)} ${strField(row.summary)} ${strField(row.reason)} ${strField(row.kind)}`),
+        (row) => inboxItemKey(row),
+      );
+      if (first) {
+        kind = strField(first.kind);
+        id = strField(first.id);
+        record = kind === "shared_session"
+          ? { id, title: first.summary, status: first.watchState, watchState: first.watchState, workspaceId: first.workspaceId }
+          : findLocalRecord(kind, id) || { id, title: first.summary, summary: first.summary, status: first.status };
+        state.sectionSelection.attention = inboxItemKey(first);
+      }
+    } else {
     const rows = facAttentionActive(state)
       ? facCuesInOrder(state.attention, state.perspective === "team" ? "team" : "you").map(facCueItem)
       : state.perspective === "team"
@@ -3050,6 +3158,7 @@ function seedSectionPreview() {
       kind = strField(first.kind);
       id = strField(first.id);
       record = findLocalRecord(kind, id);
+    }
     }
   } else if (state.section === "work") {
     record = pick(asArray(state.workPage && state.workPage.items), (row) => matchesRowFilter(`${strField(row.id)} ${strField(row.title)} ${strField(row.status)}`));
@@ -3095,7 +3204,9 @@ function seedSectionPreview() {
     state.layer = "list";
     return;
   }
-  state.sectionSelection[state.section] = id;
+  if (!(state.section === "attention" && state.inbox && Array.isArray(state.inbox.items) && state.perspective !== "team")) {
+    state.sectionSelection[state.section] = id;
+  }
   state.detail = { id, kind, record, loading: false, error: null, method: "loaded preview" };
   state.detailTab = "overview";
   state.layer = "preview";
@@ -3125,12 +3236,13 @@ function renderNavigation() {
     overview: ["Overview", "Recorded goal, attention, and task counts from this read"],
     attention: state.perspective === "team"
       ? ["Needs Attention", "Recorded changes that may need a team response"]
-      : ["Needs You", "Recorded changes that may need your response"],
+      : ["Needs You", "Attention items and shared sessions across readable workspaces"],
     work: ["Work", "Tasks recorded in this workspace"],
     decisions: ["Decisions", "Recorded decisions and their state"],
     sources: ["Sources", "Findings and artifact references in this read"],
     people: ["People & Agents", "Registered workspace participants"],
     changes: ["Activity", "Recorded activity since your last visit"],
+    sessions: ["Sessions", "Agent sessions in this workspace — title and state only; sharing stays opt-in"],
   };
   if (els.sectionHeading) els.sectionHeading.textContent = sectionCopy[state.section][0];
   if (els.sectionSubtitle) els.sectionSubtitle.textContent = sectionCopy[state.section][1];
@@ -3143,7 +3255,9 @@ function renderNavigation() {
     }
     else button.setAttribute("data-count", `${count}${qualified ? "+" : ""}`);
   };
-  const attentionItems = facAttentionActive(state)
+    const attentionItems = state.perspective !== "team" && state.inbox && Array.isArray(state.inbox.items)
+    ? inboxItems()
+    : facAttentionActive(state)
     ? facCuesInOrder(state.attention, state.perspective === "team" ? "team" : "you").map(facCueItem)
     : state.perspective === "team"
       ? deriveNeedsAttention(state.context)
@@ -3157,7 +3271,9 @@ function renderNavigation() {
         ? `${state.workPage.total} recorded`
         : state.section === "people" && participantCoverage && participantCoverage.total !== null
           ? `${participantCoverage.total} registered`
-          : "";
+          : state.section === "sessions" && state.sessions && state.sessions.workspaceId === state.workspaceId
+            ? `${state.sessions.items.length} shown`
+            : "";
     els.sectionCount.textContent = count;
   }
   const facExact = facAttentionActive(state) && facCountExact(state.attention);
@@ -3171,6 +3287,12 @@ function renderNavigation() {
   navCount("decisions", null, false);
   navCount("sources", null, false);
   navCount("changes", null, false);
+  navCount(
+    "sessions",
+    state.sessions && state.sessions.workspaceId === state.workspaceId ? state.sessions.items.length : null,
+    Boolean(state.sessions && state.sessions.truncated === true),
+  );
+  renderSessions();
   const workFailed = Boolean(state.workPage && state.workPage.error);
   if (els.workCoverage) {
     const page = state.workPage;
@@ -3289,8 +3411,58 @@ function renderNavigation() {
   }
 }
 
+function sectionFromHash(hash) {
+  const raw = String(hash || "").replace(/^#/, "").trim().toLowerCase();
+  if (raw === "needs-you" || raw === "needs_you") return "attention";
+  return NAV_SECTIONS.indexOf(raw) !== -1 ? raw : "";
+}
+
+function readLocationHash() {
+  try {
+    if (typeof location !== "undefined" && location && typeof location.hash === "string") return location.hash;
+    if (typeof window !== "undefined" && window.location && typeof window.location.hash === "string") {
+      return window.location.hash;
+    }
+  } catch (err) {
+    // Hash is a navigation convenience. A missing location object is not a failure.
+  }
+  return "";
+}
+
+function writeSectionHash(name) {
+  if (NAV_SECTIONS.indexOf(name) === -1) return;
+  const next = `#${name}`;
+  try {
+    const loc = typeof location !== "undefined" && location
+      ? location
+      : typeof window !== "undefined"
+        ? window.location
+        : null;
+    if (!loc || loc.hash === next) return;
+    if (typeof history !== "undefined" && history && typeof history.replaceState === "function") {
+      history.replaceState(null, "", next);
+      return;
+    }
+    loc.hash = name;
+  } catch (err) {
+    // Keep the in-memory section even if the URL cannot be updated.
+  }
+}
+
+function applyHashSection() {
+  const name = sectionFromHash(readLocationHash());
+  if (!name) return null;
+  if (name === state.section) {
+    render();
+    return null;
+  }
+  return setSection(name);
+}
+
 function setSection(name) {
-  if (NAV_SECTIONS.indexOf(name) === -1 || name === state.section) return null;
+  if (NAV_SECTIONS.indexOf(name) === -1) return null;
+  writeSectionHash(name);
+  if (name === state.section) return null;
   state.section = name;
   state.layer = "list";
   state.detailTab = "overview";
@@ -3486,6 +3658,826 @@ function shiftWorkspace(delta) {
   setWorkspace(list[next].id);
 }
 
+const INBOX_LIMIT = 50;
+const WATCH_STATES = ["live", "disconnected", "ended"];
+
+function inboxItemKey(item) {
+  const workspaceId = strField(item && item.workspaceId);
+  const kind = strField(item && item.kind);
+  const id = strField(item && item.id, item && item.sessionId);
+  return `${workspaceId}:${kind}:${id}`;
+}
+
+function isNeedsYouPage(value) {
+  return isRecord(value) && Array.isArray(value.items);
+}
+
+function isPresencePage(value) {
+  return isRecord(value) && Array.isArray(value.people);
+}
+
+function watchStateLabel(watchState, runtime) {
+  const token = strField(watchState);
+  const expiresAt = isRecord(runtime) ? strField(runtime.expiresAt) : "";
+  if (expiresAt) {
+    const expires = Date.parse(expiresAt);
+    if (!Number.isNaN(expires) && expires <= Date.now() && token === "live") return "disconnected";
+  }
+  if (token === "live") return "live";
+  if (token === "ended") return "ended";
+  return "disconnected";
+}
+
+function listedSessionWatchState(session, serverTime) {
+  if (!isRecord(session)) return "disconnected";
+  if (strField(session.endedAt)) return "ended";
+  const runtime = strField(session.state);
+  if (runtime === "exited" || runtime === "failed") return "ended";
+  const expiresAt = strField(session.expiresAt);
+  if (expiresAt) {
+    const expires = Date.parse(expiresAt);
+    const now = Date.parse(serverTime) || Date.now();
+    if (Number.isNaN(expires) || expires <= now) return "disconnected";
+  }
+  if (runtime === "unknown" || !runtime) return "disconnected";
+  return "live";
+}
+
+function normalizeInboxItem(item, workspace) {
+  if (!isRecord(item)) return null;
+  const kind = strField(item.kind, item.subjectType);
+  const id = strField(item.id, item.subjectId, item.sessionId);
+  if (!kind || !id) return null;
+  if (kind === "transcript" || kind === "message") return null;
+  const workspaceId = strField(item.workspaceId, workspace && workspace.id);
+  const workspaceName = strField(item.workspaceName, workspace && workspace.name, workspaceId);
+  const sessionId = strField(item.sessionId, kind === "shared_session" ? id : "");
+  const watchState = strField(item.watchState);
+  return {
+    workspaceId,
+    workspaceName,
+    kind,
+    id,
+    summary: strField(item.summary, item.title, id),
+    status: strField(item.status),
+    reason: strField(item.reason),
+    sessionId,
+    watchState: watchState && WATCH_STATES.indexOf(watchState) !== -1 ? watchState : watchState,
+  };
+}
+
+function inboxItems() {
+  return asArray(state.inbox && state.inbox.items).filter(isRecord);
+}
+
+function inboxEmptyText() {
+  const read = state.inbox && typeof state.inbox.workspacesRead === "number" ? state.inbox.workspacesRead : null;
+  const scope = read === null
+    ? "this inbox read"
+    : `${read} readable workspace${read === 1 ? "" : "s"}`;
+  return `No Needs You items in ${scope}. An empty inbox is not a claim that all work is done.`;
+}
+
+function inboxItemHtml(item) {
+  const key = inboxItemKey(item);
+  const kind = strField(item.kind);
+  const current = state.sectionSelection.attention === key || state.sectionSelection.attention === strField(item.id) ? ` aria-current="true"` : "";
+  const watch = strField(item.watchState);
+  const watchHtml = kind === "shared_session" && watch ? ` · ${esc(watchStateLabel(watch))}` : "";
+  const reason = strField(item.reason);
+  const reasonHtml = reason ? ` · ${esc(attentionReasonLabel(reason) || facReasonText(reason))}` : "";
+  const symbol = kind === "shared_session" ? "◉" : kind === "decision" ? "◇" : kind === "task" ? "▣" : "○";
+  return `<li class="oitem"><button type="button" class="row-btn" data-record-id="${esc(strField(item.id))}" data-record-kind="${esc(kind)}" data-workspace-id="${esc(strField(item.workspaceId))}" data-inbox-key="${esc(key)}"${current}><span class="row-main"><span class="row-symbol" aria-hidden="true">${symbol}</span><span class="row-title">${esc(visibleText(item.summary || item.id))}</span></span><span class="row-meta">${esc(strField(item.workspaceName, item.workspaceId))} · ${esc(kind)}${reasonHtml}${watchHtml} · <span class="record-id">${esc(strField(item.id))}</span></span></button></li>`;
+}
+
+function renderInboxList(el, titleEl) {
+  if (titleEl) titleEl.textContent = "Needs You";
+  if (!el) return;
+  const items = inboxItems();
+  const query = String(state.rowFilter || "").trim().toLowerCase();
+  const shown = query
+    ? items.filter((item) => `${item.workspaceName} ${item.kind} ${item.id} ${item.summary} ${item.reason} ${item.watchState}`.toLowerCase().includes(query))
+    : items;
+  const notes = [];
+  if (state.inbox && state.inbox.truncated === true) notes.push("More Needs You items exist beyond this page.");
+  if (state.inboxSource === "fallback") notes.push("Inbox assembled from workspace attention and shared sessions.");
+  if (state.inboxFailed) notes.push(state.inboxFailureText || "Needs You inbox read failed.");
+  const notesHtml = notes.length ? `<div class="coverage">${notes.map((line) => esc(line)).join("<br>")}</div>` : "";
+  if (!items.length) {
+    const empty = state.inboxFailed
+      ? (state.inboxFailureText || "Needs You inbox read failed.")
+      : inboxEmptyText();
+    el.innerHTML = `<div class="empty">${esc(empty)}</div>${notesHtml}`;
+    return;
+  }
+  if (query && !shown.length) {
+    el.innerHTML = `<div class="empty">no shown row matches the filter. Filter matches loaded rows only.</div>${notesHtml}`;
+    return;
+  }
+  el.innerHTML = `<ul class="olist">${shown.map(inboxItemHtml).join("")}</ul>${notesHtml}`;
+}
+
+function livePresencePeople(page) {
+  return asArray(page && page.people).filter((person) => isRecord(person) && strField(person.watchState) === "live");
+}
+
+function renderPresenceChip() {
+  if (!els.presenceChip) return;
+  const people = livePresencePeople(state.presence);
+  if (!people.length) {
+    els.presenceChip.hidden = true;
+    els.presenceChip.textContent = "";
+    return;
+  }
+  const names = people.map((person) => visibleText(strField(person.name, person.actorId))).filter(Boolean);
+  els.presenceChip.hidden = false;
+  els.presenceChip.textContent = names.length ? `Shared live · ${names.join(", ")}` : "Shared live";
+}
+
+function attentionItemsFromContext(context, workspace) {
+  return deriveNeedsYou(context).map((item) =>
+    normalizeInboxItem(
+      {
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+        kind: item.kind,
+        id: item.id,
+        summary: item.summary,
+        status: item.status,
+        reason: item.reason,
+      },
+      workspace,
+    ),
+  ).filter(Boolean);
+}
+
+function attentionItemsFromFac(result, workspace) {
+  return facCuesInOrder(result, "you").map((cue) =>
+    normalizeInboxItem(
+      {
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+        kind: strField(cue.subjectType),
+        id: strField(cue.subjectId),
+        summary: strField(cue.summary),
+        reason: strField(cue.reason),
+      },
+      workspace,
+    ),
+  ).filter(Boolean);
+}
+
+async function watchSharedSession(workspaceId, sessionId) {
+  return api("get_agent_session_watch", { workspaceId, sessionId });
+}
+
+async function fallbackInbox() {
+  const items = [];
+  let truncated = false;
+  const workspaces = asArray(state.workspaces).filter(isRecord);
+  for (const workspace of workspaces) {
+    const workspaceId = strField(workspace.id);
+    if (!workspaceId) continue;
+    try {
+      if (workspaceId === state.workspaceId && facAttentionActive(state)) {
+        items.push(...attentionItemsFromFac(state.attention, workspace));
+        if (state.attention && state.attention.truncated === true) truncated = true;
+      } else {
+        try {
+          const attention = await api("get_workspace_attention", { workspaceId, limit: 100 });
+          if (facAttentionActive({ attention })) {
+            items.push(...attentionItemsFromFac(attention, workspace));
+            if (attention.truncated === true) truncated = true;
+          } else {
+            throw new Error("attention page missing");
+          }
+        } catch (err) {
+          const context =
+            workspaceId === state.workspaceId && isRecord(state.context)
+              ? state.context
+              : await api("get_workspace_context", { workspaceId, participants: "omit" });
+          items.push(...attentionItemsFromContext(context, workspace));
+        }
+      }
+    } catch (err) {
+      truncated = true;
+    }
+    try {
+      const page = await api("list_agent_sessions", { workspaceId });
+      const sessions = asArray(page && page.sessions).filter(isRecord);
+      if (page && page.truncated === true) truncated = true;
+      for (const session of sessions) {
+        if (session.shared !== true) continue;
+        const sessionId = strField(session.id);
+        if (!sessionId) continue;
+        let watchState = listedSessionWatchState(session, strField(page && page.serverTime));
+        try {
+          const watch = await watchSharedSession(workspaceId, sessionId);
+          const coreState = strField(watch && watch.session && watch.session.watchState);
+          if (coreState) watchState = watchStateLabel(coreState, watch.session && watch.session.runtime);
+        } catch (err) {
+          // Unshared or unreadable sessions stay out of the inbox.
+          continue;
+        }
+        items.push(
+          normalizeInboxItem(
+            {
+              workspaceId,
+              workspaceName: strField(workspace.name, workspaceId),
+              kind: "shared_session",
+              id: sessionId,
+              sessionId,
+              summary: strField(session.taskTitle, session.agentDisplayName, sessionId),
+              status: watchState,
+              watchState,
+              reason: "shared_session",
+            },
+            workspace,
+          ),
+        );
+      }
+    } catch (err) {
+      truncated = true;
+    }
+  }
+  return {
+    items: items.filter(Boolean),
+    nextCursor: null,
+    truncated,
+    workspacesRead: workspaces.length,
+  };
+}
+
+async function fallbackPresence(workspaceId) {
+  const people = [];
+  const seen = new Set();
+  try {
+    const page = await api("list_agent_sessions", { workspaceId });
+    for (const session of asArray(page && page.sessions).filter(isRecord)) {
+      if (session.shared !== true) continue;
+      const sessionId = strField(session.id);
+      if (!sessionId) continue;
+      let watchState = listedSessionWatchState(session, strField(page && page.serverTime));
+      try {
+        const watch = await watchSharedSession(workspaceId, sessionId);
+        watchState = watchStateLabel(
+          strField(watch && watch.session && watch.session.watchState),
+          watch && watch.session && watch.session.runtime,
+        );
+      } catch (err) {
+        continue;
+      }
+      if (watchState !== "live") continue;
+      const actorId = strField(session.humanId);
+      if (!actorId || seen.has(actorId)) continue;
+      seen.add(actorId);
+      people.push({
+        actorId,
+        name: strField(session.humanDisplayName, actorId),
+        sessionId,
+        watchState: "live",
+      });
+    }
+  } catch (err) {
+    return { workspaceId, people: [] };
+  }
+  return { workspaceId, people };
+}
+
+async function refreshInboxAndPresence(workspaceId) {
+  try {
+    const page = await api("list_needs_you", { limit: INBOX_LIMIT });
+    if (isNeedsYouPage(page)) {
+      state.inbox = {
+        items: page.items.map((item) => normalizeInboxItem(item)).filter(Boolean),
+        nextCursor: typeof page.nextCursor === "string" ? page.nextCursor : null,
+        truncated: page.truncated === true,
+        workspacesRead: typeof page.workspacesRead === "number" ? page.workspacesRead : null,
+      };
+      state.inboxFailed = false;
+      state.inboxFailureText = "";
+      state.inboxSource = "list_needs_you";
+    } else {
+      throw { error: "invalid", message: "list_needs_you returned an unexpected page" };
+    }
+  } catch (err) {
+    if (!err || err.error !== "UnsupportedOperation") {
+      state.inbox = { items: [], nextCursor: null, truncated: true, workspacesRead: 0 };
+      state.inboxFailed = true;
+      state.inboxFailureText = "Needs You inbox is unavailable; it was not assembled from workspace attention.";
+      state.inboxSource = "";
+    } else {
+      try {
+        state.inbox = await fallbackInbox();
+        state.inboxFailed = false;
+        state.inboxFailureText = "";
+        state.inboxSource = "fallback";
+      } catch (fallbackErr) {
+        state.inbox = { items: [], nextCursor: null, truncated: true, workspacesRead: 0 };
+        state.inboxFailed = true;
+        state.inboxFailureText = "Needs You inbox read failed.";
+        state.inboxSource = "fallback";
+      }
+    }
+  }
+
+  if (!workspaceId) {
+    state.presence = { workspaceId: "", people: [] };
+    state.presenceSource = "";
+    return;
+  }
+  try {
+    const page = await api("list_workspace_presence", { workspaceId });
+    if (isPresencePage(page)) {
+      state.presence = {
+        workspaceId,
+        people: livePresencePeople(page),
+      };
+      state.presenceSource = "list_workspace_presence";
+    } else {
+      throw { error: "invalid", message: "list_workspace_presence returned an unexpected page" };
+    }
+  } catch (err) {
+    if (err && err.error === "UnsupportedOperation") {
+      state.presence = await fallbackPresence(workspaceId);
+      state.presenceSource = "fallback";
+    } else {
+      state.presence = { workspaceId, people: [] };
+      state.presenceSource = "failed";
+    }
+  }
+}
+
+function watchActivityHtml(activity) {
+  const items = asArray(activity && activity.items).filter(isRecord);
+  if (!items.length) return `<p class="empty">No recorded activity in this watch read.</p>`;
+  return `<ul class="watch-activity">${items
+    .map((item) => {
+      const type = visibleText(strField(item.type));
+      const summary = visibleText(strField(item.summary));
+      const createdAt = strField(item.createdAt);
+      return `<li><span class="record-id">${esc(type)}</span> ${esc(summary)}${createdAt ? ` · ${esc(createdAt)}` : ""}</li>`;
+    })
+    .join("")}</ul>`;
+}
+
+function watchRecordFromPayload(watch) {
+  const session = isRecord(watch) && isRecord(watch.session) ? watch.session : {};
+  const runtime = isRecord(session.runtime) ? session.runtime : {};
+  const label = watchStateLabel(session.watchState, runtime);
+  return {
+    id: strField(session.id),
+    title: strField(session.task && session.task.title, session.agent && session.agent.name, session.id),
+    status: label,
+    watchState: label,
+    shared: session.shared === true,
+    owner: isRecord(session.human) ? session.human : null,
+    agent: isRecord(session.agent) ? session.agent : null,
+    task: isRecord(session.task) ? session.task : null,
+    startedAt: strField(session.startedAt),
+    endedAt: strField(session.endedAt),
+    runtime,
+    activity: isRecord(watch) && isRecord(watch.activity) ? watch.activity : { items: [] },
+    serverTime: strField(watch && watch.serverTime),
+  };
+}
+
+async function refreshOpenWatch() {
+  const detail = state.detail;
+  if (!detail || detail.kind !== "shared_session") return;
+  const workspaceId = strField(detail.workspaceId, state.workspaceId);
+  const sessionId = strField(detail.id);
+  if (!workspaceId || !sessionId) return;
+  const gen = ++state.watchGen;
+  try {
+    const watch = await watchSharedSession(workspaceId, sessionId);
+    if (gen !== state.watchGen || !state.detail || state.detail.id !== sessionId) return;
+    state.watch = watch;
+    state.detail.record = watchRecordFromPayload(watch);
+    state.detail.loading = false;
+    state.detail.error = null;
+  } catch (err) {
+    if (gen !== state.watchGen || !state.detail || state.detail.id !== sessionId) return;
+    state.detail.loading = false;
+    state.detail.error = err.message || String(err);
+  }
+}
+
+function emptySessionsState() {
+  return {
+    workspaceId: null,
+    loading: false,
+    items: [],
+    returned: 0,
+    truncated: false,
+    nextCursor: null,
+    serverTime: "",
+    readAt: null,
+    error: null,
+  };
+}
+
+function resetSessionsState() {
+  state.sessions = emptySessionsState();
+  state.sessionsGen += 1;
+  state.sessionsSeq = 0;
+  state.sessionsAppliedSeq = 0;
+  state.sessionAttach = null;
+  state.sessionAttachGen += 1;
+  state.sessionNotice = "";
+}
+
+const SESSION_STATE_LABELS = {
+  running: "Active/running",
+  starting: "Starting",
+  stopping: "Stopping",
+  idle: "Idle",
+  exited: "Ended",
+  failed: "Failed",
+  unknown: "Unknown",
+};
+
+// The backend derives state from the session runtime. An ended or expired
+// session is never presented as live here.
+function sessionEffectiveState(session, serverTime) {
+  const raw = strField(session && session.state).toLowerCase();
+  if (strField(session && session.endedAt)) return raw === "failed" ? "failed" : "exited";
+  if (raw === "running" || raw === "starting" || raw === "stopping" || raw === "idle") {
+    const expiresAt = strField(session && session.expiresAt);
+    if (expiresAt) {
+      const expires = Date.parse(expiresAt);
+      const now = Date.parse(serverTime) || Date.now();
+      if (!Number.isNaN(expires) && expires <= now) return "unknown";
+    }
+    return raw;
+  }
+  if (raw === "exited" || raw === "failed") return raw;
+  return "unknown";
+}
+
+function sessionStateLabel(session, serverTime) {
+  const token = sessionEffectiveState(session, serverTime);
+  return Object.prototype.hasOwnProperty.call(SESSION_STATE_LABELS, token)
+    ? SESSION_STATE_LABELS[token]
+    : SESSION_STATE_LABELS.unknown;
+}
+
+function sessionRowTitle(session) {
+  return visibleText(strField(session && session.taskTitle, session && session.agentDisplayName, "Untitled session"));
+}
+
+function attachWorkspaceChoices() {
+  const seen = new Set();
+  const choices = [];
+  for (const workspace of asArray(state.workspaces)) {
+    if (!isRecord(workspace)) continue;
+    const id = strField(workspace.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    choices.push({ id, name: visibleText(strField(workspace.name, id)) });
+  }
+  return choices;
+}
+
+function defaultAttachWorkspaceId(session) {
+  const choices = attachWorkspaceChoices();
+  if (!choices.length) return "";
+  const source = strField(session && session.workspaceId, state.workspaceId);
+  const other = choices.find((choice) => choice.id !== source);
+  return other ? other.id : choices[0].id;
+}
+
+function attachWorkspaceName(workspaceId) {
+  const choice = attachWorkspaceChoices().find((entry) => entry.id === workspaceId);
+  return choice ? choice.name : visibleText(workspaceId);
+}
+
+function openSessionAttach(sessionId) {
+  const session = asArray(state.sessions && state.sessions.items).find(
+    (row) => isRecord(row) && strField(row.id) === sessionId,
+  );
+  if (!session || session.observed !== true) return;
+  if (state.sessionAttach && state.sessionAttach.sessionId === sessionId) {
+    closeSessionAttach();
+    return;
+  }
+  const target = defaultAttachWorkspaceId(session);
+  state.sessionAttach = {
+    sessionId,
+    title: visibleText(strField(session.taskTitle, session.agentDisplayName, "Untitled session")),
+    sourceWorkspaceId: strField(session.workspaceId, state.workspaceId),
+    workspaceId: target,
+    taskId: "",
+    tasks: [],
+    tasksLoading: false,
+    tasksError: "",
+    pending: false,
+    error: "",
+  };
+  state.sessionAttachGen += 1;
+  state.sessionNotice = "";
+  render();
+  if (target) void loadAttachTasks(target);
+}
+
+function closeSessionAttach() {
+  if (!state.sessionAttach) return;
+  state.sessionAttach = null;
+  state.sessionAttachGen += 1;
+  render();
+}
+
+async function loadAttachTasks(workspaceId) {
+  const attach = state.sessionAttach;
+  if (!attach) return;
+  const gen = ++state.sessionAttachGen;
+  attach.workspaceId = workspaceId;
+  attach.taskId = "";
+  attach.tasks = [];
+  attach.tasksLoading = Boolean(workspaceId);
+  attach.tasksError = "";
+  attach.error = "";
+  render();
+  if (!workspaceId) {
+    attach.tasksLoading = false;
+    return;
+  }
+  try {
+    const context = await api("get_workspace_context", { workspaceId, participants: "omit" });
+    if (gen !== state.sessionAttachGen || state.sessionAttach !== attach) return;
+    if (!isRecord(context)) throw new Error("get_workspace_context returned an unexpected page");
+    const slices = isRecord(context.slices) ? context.slices : {};
+    const sliceTasks = isRecord(slices.tasks) ? asArray(slices.tasks.items) : [];
+    const raw = Array.isArray(context.openTasks) ? context.openTasks : sliceTasks;
+    const seen = new Set();
+    const tasks = [];
+    for (const task of raw) {
+      if (!isRecord(task)) continue;
+      const id = strField(task.id);
+      if (!id || seen.has(id)) continue;
+      const status = strField(task.status);
+      if (status === "completed") continue;
+      seen.add(id);
+      tasks.push({ id, title: visibleText(strField(task.title, id)), status: visibleText(status) });
+    }
+    attach.tasks = tasks;
+    attach.tasksLoading = false;
+    attach.tasksError = "";
+    if (attach.taskId && !tasks.some((task) => task.id === attach.taskId)) attach.taskId = "";
+  } catch (err) {
+    if (gen !== state.sessionAttachGen || state.sessionAttach !== attach) return;
+    attach.tasks = [];
+    attach.tasksLoading = false;
+    attach.tasksError = err && err.message ? err.message : String(err);
+    attach.taskId = "";
+  }
+  render();
+}
+
+let sessionNoticeTimer = null;
+function showSessionNotice(text) {
+  state.sessionNotice = text;
+  if (sessionNoticeTimer !== null && typeof clearTimeout === "function") clearTimeout(sessionNoticeTimer);
+  sessionNoticeTimer = null;
+  if (typeof setTimeout === "function") {
+    sessionNoticeTimer = setTimeout(() => {
+      sessionNoticeTimer = null;
+      state.sessionNotice = "";
+      render();
+    }, 5000);
+    if (sessionNoticeTimer && typeof sessionNoticeTimer.unref === "function") sessionNoticeTimer.unref();
+  }
+}
+
+async function submitSessionAttach() {
+  const attach = state.sessionAttach;
+  if (!attach || attach.pending) return;
+  if (!attach.workspaceId) {
+    attach.error = "Choose a target workspace.";
+    render();
+    return;
+  }
+  const params = { sessionId: attach.sessionId, workspaceId: attach.workspaceId };
+  if (attach.taskId) params.taskId = attach.taskId;
+  attach.pending = true;
+  attach.error = "";
+  render();
+  try {
+    await api("attach_device_session", params);
+  } catch (err) {
+    if (state.sessionAttach === attach) {
+      attach.pending = false;
+      attach.error = err && err.message ? err.message : String(err);
+    }
+    render();
+    return;
+  }
+  const summary = `Attached ${attach.title || "session"} to ${attachWorkspaceName(attach.workspaceId)}.`;
+  if (state.sessionAttach === attach) {
+    state.sessionAttach = null;
+    state.sessionAttachGen += 1;
+  }
+  showSessionNotice(summary);
+  render();
+  // Refresh sessions for the currently selected workspace (the row may have
+  // moved) plus inbox/presence through the normal read path.
+  await refresh();
+}
+
+function sessionAttachFormHtml(session) {
+  const attach = state.sessionAttach;
+  if (!attach) return "";
+  const id = strField(session.id);
+  const choices = attachWorkspaceChoices();
+  const errorHtml = attach.error
+    ? `<p class="session-attach-error" role="alert">${esc(attach.error)}</p>`
+    : "";
+  const disabled = attach.pending ? " disabled" : "";
+  const cancel = `<button type="button" data-session-attach-cancel${disabled}>Cancel</button>`;
+  if (!choices.length) {
+    return `<form class="session-attach-form" data-session-attach-form="${esc(id)}" aria-label="Attach observed session">${errorHtml}<p class="session-attach-note">No target workspace is available. Create or join another workspace before attaching this session.</p><div class="session-attach-actions">${cancel}</div></form>`;
+  }
+  const workspaceSelect = `<label>Target workspace<select data-session-attach-workspace${disabled}>${choices
+    .map((choice) => {
+      const suffix = choice.id === attach.sourceWorkspaceId ? " (current)" : "";
+      const selected = choice.id === attach.workspaceId ? " selected" : "";
+      return `<option value="${esc(choice.id)}"${selected}>${esc(choice.name + suffix)}</option>`;
+    })
+    .join("")}</select></label>`;
+  let taskHtml = "";
+  if (attach.tasksLoading) {
+    taskHtml = `<label>Task (optional)<select disabled><option value="">Loading tasks…</option></select></label>`;
+  } else {
+    const taskOptions = [
+      `<option value=""${attach.taskId ? "" : " selected"}>No task</option>`,
+      ...attach.tasks.map((task) => {
+        const label = task.status ? `${task.title} (${task.status})` : task.title;
+        const selected = task.id === attach.taskId ? " selected" : "";
+        return `<option value="${esc(task.id)}"${selected}>${esc(label)}</option>`;
+      }),
+    ].join("");
+    taskHtml = `<label>Task (optional)<select data-session-attach-task${disabled}>${taskOptions}</select></label>`;
+    if (attach.tasksError) {
+      taskHtml += `<p class="session-attach-note" role="alert">Tasks could not be loaded: ${esc(attach.tasksError)}. You can still attach without a task.</p>`;
+    } else if (!attach.tasks.length) {
+      taskHtml += `<p class="session-attach-note">No open tasks in this workspace. You can attach without a task or choose another workspace.</p>`;
+    }
+  }
+  const submit = `<button type="submit"${disabled}>${attach.pending ? "Attaching…" : "Attach"}</button>`;
+  return `<form class="session-attach-form" data-session-attach-form="${esc(id)}" aria-label="Attach observed session">${workspaceSelect}${taskHtml}${errorHtml}<div class="session-attach-actions">${submit}${cancel}</div></form>`;
+}
+
+function sessionRowHtml(session) {
+  const id = strField(session.id);
+  const serverTime = state.sessions && state.sessions.workspaceId === state.workspaceId ? state.sessions.serverTime : "";
+  const stateToken = sessionEffectiveState(session, serverTime);
+  const stateLabel = sessionStateLabel(session, serverTime);
+  const title = sessionRowTitle(session);
+  const agent = visibleText(strField(session.agentDisplayName));
+  const harness = visibleText(strField(session.harness));
+  const owner = visibleText(strField(session.humanDisplayName));
+  const meta = [];
+  if (agent) meta.push(`agent ${agent}`);
+  if (harness) meta.push(`harness ${harness}`);
+  meta.push(`state ${stateLabel}`);
+  if (session.shared === true) meta.push("shared (watch opt-in)");
+  if (session.observed === true) meta.push("observed on this device");
+  const extra = [];
+  const taskTitle = visibleText(strField(session.taskTitle));
+  const taskStatus = visibleText(strField(session.taskStatus));
+  const taskId = strField(session.taskId);
+  if (taskTitle || taskStatus || taskId) {
+    extra.push(`task ${taskTitle || taskId || "assigned"}${taskStatus ? ` · ${taskStatus}` : ""}`);
+  }
+  if (owner) extra.push(`owner ${owner}`);
+  const symbol = stateToken === "running" ? "●" : stateToken === "failed" ? "×" : stateToken === "idle" ? "◌" : "○";
+  const open = Boolean(state.sessionAttach && state.sessionAttach.sessionId === id);
+  const toggle = session.observed === true
+    ? `<button type="button" class="session-attach-toggle" data-session-attach="${esc(id)}" aria-expanded="${open ? "true" : "false"}">Attach…</button>`
+    : "";
+  const form = open ? sessionAttachFormHtml(session) : "";
+  return `<li class="session-item" data-session-id="${esc(id)}" data-state="${esc(stateToken)}"><div class="session-row-head"><span class="row-symbol" aria-hidden="true">${symbol}</span><div class="session-row-main"><div class="session-title">${esc(title)}</div><div class="session-meta">${meta.map((part) => esc(part)).join(" · ")}</div>${extra.length ? `<div class="session-meta">${extra.map((part) => esc(part)).join(" · ")}</div>` : ""}</div>${toggle}</div>${form}</li>`;
+}
+
+function sessionsCoverageText() {
+  const sessions = state.sessions;
+  if (!sessions || !sessions.workspaceId || sessions.workspaceId !== state.workspaceId) return "not loaded";
+  if (sessions.loading && !sessions.readAt) return "loading sessions";
+  if (sessions.error) {
+    return sessions.readAt
+      ? `Sessions read failed: ${sessions.error} Showing the last loaded list.`
+      : `Sessions read failed: ${sessions.error}`;
+  }
+  if (!sessions.readAt) return "not loaded";
+  const returned = typeof sessions.returned === "number" ? sessions.returned : sessions.items.length;
+  const bits = [`returned ${returned} session${returned === 1 ? "" : "s"}`];
+  if (sessions.truncated === true) bits.push("truncated — more sessions exist beyond this page");
+  bits.push(`updated ${fmtTime(sessions.readAt)}`);
+  return bits.join(" · ");
+}
+
+function renderSessions() {
+  if (els.sessionsCoverage) els.sessionsCoverage.textContent = sessionsCoverageText();
+  if (els.sessionsNotice) {
+    const notice = state.sessionNotice || "";
+    els.sessionsNotice.hidden = !notice;
+    els.sessionsNotice.textContent = notice;
+  }
+  if (!els.sessionsList) return;
+  const sessions = state.sessions;
+  if (!sessions || sessions.workspaceId !== state.workspaceId) {
+    els.sessionsList.innerHTML = `<div class="empty">Sessions are not loaded.</div>`;
+    return;
+  }
+  if (sessions.loading && !sessions.readAt) {
+    els.sessionsList.innerHTML = `<div class="empty">Loading sessions…</div>`;
+    return;
+  }
+  if (sessions.error && (!sessions.readAt || !sessions.items.length)) {
+    els.sessionsList.innerHTML = `<div class="empty">${esc("Sessions read failed: " + sessions.error)}</div>`;
+    return;
+  }
+  if (!sessions.items.length) {
+    const empty = sessions.truncated === true
+      ? "The sessions read was truncated and returned no rows; more sessions may exist beyond this page."
+      : "No agent sessions were returned for this workspace.";
+    els.sessionsList.innerHTML = `<div class="empty">${esc(empty)}</div>`;
+    return;
+  }
+  const rows = sessions.items.filter((session) => {
+    const label = sessionStateLabel(session, sessions.serverTime);
+    return matchesRowFilter(
+      `${sessionRowTitle(session)} ${strField(session.agentDisplayName)} ${strField(session.harness)} ${strField(session.taskTitle)} ${strField(session.taskStatus)} ${strField(session.humanDisplayName)} ${label} ${session.shared === true ? "shared" : ""} ${session.observed === true ? "observed" : ""} ${strField(session.id)}`,
+    );
+  });
+  if (!rows.length) {
+    els.sessionsList.innerHTML = `<div class="empty">no shown row matches the filter. Filter matches loaded rows only.</div>`;
+    return;
+  }
+  els.sessionsList.innerHTML = `<ul class="olist session-list">${rows.map(sessionRowHtml).join("")}</ul>`;
+}
+
+async function refreshSessions(workspaceId) {
+  if (!workspaceId) {
+    resetSessionsState();
+    renderSessions();
+    return;
+  }
+  const reqGen = state.sessionsGen;
+  const reqSeq = ++state.sessionsSeq;
+  const prior = state.sessions && state.sessions.workspaceId === workspaceId ? state.sessions : null;
+  state.sessions = prior
+    ? { ...prior, loading: true }
+    : { ...emptySessionsState(), workspaceId, loading: true };
+  if (!prior || !prior.readAt) render();
+  try {
+    const page = await api("list_agent_sessions", { workspaceId, limit: LIMIT });
+    if (reqGen !== state.sessionsGen || state.workspaceId !== workspaceId) return;
+    if (!isRecord(page) || !Array.isArray(page.sessions)) {
+      throw new Error("list_agent_sessions returned an unexpected page");
+    }
+    if (typeof page.workspaceId === "string" && page.workspaceId && page.workspaceId !== workspaceId) {
+      throw new Error("list_agent_sessions returned another workspace");
+    }
+    if (reqSeq < state.sessionsAppliedSeq) return;
+    state.sessionsAppliedSeq = reqSeq;
+    const items = page.sessions.filter(isRecord);
+    state.sessions = {
+      workspaceId,
+      loading: false,
+      items,
+      returned: typeof page.returned === "number" ? page.returned : items.length,
+      truncated: page.truncated === true,
+      nextCursor: typeof page.nextCursor === "string" ? page.nextCursor : null,
+      serverTime: strField(page.serverTime),
+      readAt: new Date().toISOString(),
+      error: null,
+    };
+    if (
+      state.sessionAttach &&
+      !state.sessionAttach.pending &&
+      !items.some((row) => strField(row.id) === state.sessionAttach.sessionId)
+    ) {
+      state.sessionAttach = null;
+      state.sessionAttachGen += 1;
+    }
+  } catch (err) {
+    if (reqGen !== state.sessionsGen || state.workspaceId !== workspaceId) return;
+    if (reqSeq < state.sessionsAppliedSeq) return;
+    state.sessionsAppliedSeq = reqSeq;
+    const message = err && err.message ? err.message : String(err);
+    // Keep the last loaded list visible when a poll fails; the error text is
+    // shown by the coverage line.
+    state.sessions = {
+      ...(state.sessions && state.sessions.workspaceId === workspaceId ? state.sessions : emptySessionsState()),
+      workspaceId,
+      loading: false,
+      error: message,
+    };
+  }
+  render();
+}
+
 async function refresh() {
   const g = ++gen;
   try {
@@ -3501,6 +4493,10 @@ async function refresh() {
       state.activity = null;
       state.error = null;
       clearAttentionSession();
+      resetSessionsState();
+      renderSessions();
+      await refreshInboxAndPresence("");
+      if (g !== gen) return;
       render();
       return;
     }
@@ -3514,6 +4510,9 @@ async function refresh() {
 
     const attentionParams = { workspaceId: id, limit: 100 };
     if (state.attentionBaseline && state.attentionWorkspaceId === id) attentionParams.since = state.attentionBaseline;
+    // Sessions load independently so a slow or failed sessions read never
+    // blocks the existing workspace reads.
+    void refreshSessions(id);
     const [context, activity, attentionOutcome] = await Promise.all([
       api("get_workspace_context", contextParams),
       api("get_activity", { workspaceId: id, limit: LIMIT }),
@@ -3576,6 +4575,10 @@ async function refresh() {
       state.olderExhausted = !activity.truncated;
     }
     state.activity = activity;
+    await refreshInboxAndPresence(id);
+    if (g !== gen || state.workspaceId !== id) return;
+    if (state.detail && state.detail.kind === "shared_session") await refreshOpenWatch();
+    if (g !== gen || state.workspaceId !== id) return;
     state.error = null;
     state.lastReadAt = new Date().toISOString();
     state.stale = false;
@@ -3696,6 +4699,45 @@ if (els.retryRefresh) els.retryRefresh.addEventListener("click", () => { void re
 document.addEventListener("click", (event) => {
   const target = event.target;
   if (!target || !target.closest) return;
+  const toggle = target.closest("[data-session-attach]");
+  if (toggle) {
+    event.preventDefault();
+    openSessionAttach(toggle.getAttribute("data-session-attach") || "");
+    return;
+  }
+  const cancel = target.closest("[data-session-attach-cancel]");
+  if (cancel) {
+    event.preventDefault();
+    closeSessionAttach();
+  }
+});
+
+document.addEventListener("change", (event) => {
+  const target = event.target;
+  if (!target || typeof target.getAttribute !== "function") return;
+  if (target.getAttribute("data-session-attach-workspace") !== null) {
+    if (!state.sessionAttach) return;
+    void loadAttachTasks(target.value || "");
+    return;
+  }
+  if (target.getAttribute("data-session-attach-task") !== null) {
+    if (!state.sessionAttach) return;
+    state.sessionAttach.taskId = target.value || "";
+    state.sessionAttach.error = "";
+  }
+});
+
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!form || typeof form.getAttribute !== "function") return;
+  if (form.getAttribute("data-session-attach-form") === null) return;
+  event.preventDefault();
+  void submitSessionAttach();
+});
+
+document.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!target || !target.closest) return;
   if (target.closest(".oopen")) return;
   const sectionBtn = target.closest("#sections button[data-section]");
   if (sectionBtn) {
@@ -3710,7 +4752,11 @@ document.addEventListener("click", (event) => {
   }
   const row = target.closest("[data-record-id]");
   if (!row) return;
-  void selectRecord(row.getAttribute("data-record-kind") || "", row.getAttribute("data-record-id") || "");
+  void selectRecord(
+    row.getAttribute("data-record-kind") || "",
+    row.getAttribute("data-record-id") || "",
+    row.getAttribute("data-workspace-id") || "",
+  );
 });
 
 if (els.stream) {
@@ -3854,6 +4900,12 @@ document.addEventListener("keydown", (event) => {
 // the aria state cannot disagree. Density is read again at the start of boot.
 applyDensity(readStoredDensity());
 renderPerspective();
+applyHashSection();
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("hashchange", () => {
+    applyHashSection();
+  });
+}
 
 function isRemoteViewer() {
   const root = typeof document !== "undefined" ? document.documentElement : null;
@@ -3878,6 +4930,7 @@ function pollTick() {
 
 async function boot() {
   applyDensity(readStoredDensity());
+  applyHashSection();
   try {
     state.whoami = await api("whoami");
   } catch (err) {
@@ -3886,6 +4939,7 @@ async function boot() {
   }
   lastRefreshAt = Date.now();
   await refresh();
+  applyHashSection();
   lastRefreshAt = Date.now();
   setInterval(pollTick, POLL_MS);
   // Catch up once when a hidden tab returns, instead of waiting for the next tick.

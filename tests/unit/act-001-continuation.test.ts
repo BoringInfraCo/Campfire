@@ -111,7 +111,12 @@ async function mcp<T>(client: Client, name: string, args: Record<string, unknown
     content?: Array<{ type: string; text?: string }>;
   };
   const text = result.content?.find((part) => part.type === "text" && typeof part.text === "string")?.text ?? "";
-  const json = text.length === 0 ? undefined : (JSON.parse(text) as T);
+  let json: T | undefined;
+  try {
+    json = text.length === 0 ? undefined : (JSON.parse(text) as T);
+  } catch {
+    throw new Error(`MCP ${name} returned non-JSON (isError=${String(result.isError)}): ${text}`);
+  }
   if (result.isError === true) {
     throw new Error(`MCP ${name} failed: ${text}`);
   }
@@ -148,7 +153,16 @@ async function postIngress(delivery: string, id = "completed-matching"): Promise
 
 const proposeInput = {
   workspaceId: ACT001.workspace,
-  target: { ...ACT001.target },
+  // The strict MCP target schema rejects the fixture's observedFailedAttempt
+  // (a stub-only field the service target never carried).
+  target: {
+    repositoryId: ACT001.target.repositoryId,
+    repositoryName: ACT001.target.repositoryName,
+    workflowId: ACT001.target.workflowId,
+    runId: ACT001.target.runId,
+    commitSha: ACT001.target.commitSha,
+    expectedAttempt: ACT001.target.expectedAttempt,
+  },
   executor: { actorId: ACT001.agents.executing, actorType: "agent" as const },
   reason: "Retry the failed verification run after inspecting the failed job logs",
   taskId: ACT001.task,
@@ -187,7 +201,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       service,
     );
 
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-propose",
     });
@@ -207,7 +222,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     const approvedView = approved.body.result as ActionProposalView;
     expect(approvedView.proposal.review?.actor.actorId).toBe(ACT001.humans.owner);
 
-    const reserved = await mcp<ActionProposalView>(clientB, "reserve_action_execution", {
+    const reserved = await mcp<ActionProposalView>(clientB, "record_action", {
+      action: "reserve",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: approvedView.proposal.revision,
@@ -223,7 +239,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     expect(submitted.posted).toBe(true);
     expect(stub.postCount(ACT001.target.runId)).toBe(1);
 
-    const receipt = await mcp<ActionReceipt>(clientB, "record_action_outcome", {
+    const receipt = await mcp<ActionReceipt>(clientB, "record_action", {
+      action: "outcome",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: reserved.proposal.revision,
@@ -243,21 +260,25 @@ describe("ACT-001 two-harness continuation fixture", () => {
     expect(ingress).toEqual({ status: 200, body: { ok: true, result: { outcome: "accepted" } } });
     expect(JSON.stringify(ingress.body)).not.toContain(ACT001.workspace);
 
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
-    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "list_action_receipts", {
+    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "get_activity", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      objectType: "action_proposal",
+      objectId: proposed.proposal.id,
     });
-    const task = await mcp<{ id: string; status: string }>(clientA, "get_task", {
+    const task = await mcp<{ id: string; status: string }>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      taskId: ACT001.task,
+      kind: "task",
+      id: ACT001.task,
     });
-    const observation = await mcp<Finding>(clientA, "get_finding", {
+    const observation = await mcp<Finding>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      findingId: view.signedObservation!.findingId,
+      kind: "finding",
+      id: view.signedObservation!.findingId,
     });
 
     expect(view.proposal.review?.actor.actorId).toBe(ACT001.humans.owner);
@@ -284,7 +305,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       },
       service,
     );
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-reject-propose",
     });
@@ -300,9 +322,10 @@ describe("ACT-001 two-harness continuation fixture", () => {
     expect((rejected.body.result as ActionProposalView).proposal.status).toBe("rejected");
     const stub = createGithubRerunStub({ mode: "accepted" });
     expect(stub.postCount()).toBe(0);
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(view.proposal.status).toBe("rejected");
     expect(view.proposal.reservation).toBeUndefined();
@@ -317,7 +340,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       },
       service,
     );
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-nodispatch-propose",
     });
@@ -332,9 +356,10 @@ describe("ACT-001 two-harness continuation fixture", () => {
     const ingress = await postIngress("act001-delivery-nodispatch");
     expect(ingress.status).toBe(200);
     expect(ingress.body.result?.outcome).toBe("ignored");
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(view.proposal.status).toBe("approved");
     expect(view.signedObservation).toBeUndefined();
@@ -357,7 +382,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       },
       service,
     );
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-unknown-propose",
     });
@@ -369,7 +395,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       decision: "approve",
       requestKey: "d7-unknown-approve",
     });
-    const reserved = await mcp<ActionProposalView>(clientB, "reserve_action_execution", {
+    const reserved = await mcp<ActionProposalView>(clientB, "record_action", {
+      action: "reserve",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: (approved.body.result as ActionProposalView).proposal.revision,
@@ -389,7 +416,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     expect(second.posted).toBe(false);
     expect(stub.postCount()).toBe(1);
 
-    const receipt = await mcp<ActionReceipt>(clientB, "record_action_outcome", {
+    const receipt = await mcp<ActionReceipt>(clientB, "record_action", {
+      action: "outcome",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: reserved.proposal.revision,
@@ -404,9 +432,10 @@ describe("ACT-001 two-harness continuation fixture", () => {
     });
     expect(receipt.outcome).toBe("unknown");
 
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(view.proposal.status).toBe("submission_unknown");
     expect(view.latestReceipt?.outcome).toBe("unknown");
@@ -430,7 +459,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       },
       service,
     );
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-deffail-propose",
     });
@@ -442,7 +472,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       decision: "approve",
       requestKey: "d7-deffail-approve",
     });
-    const reserved = await mcp<ActionProposalView>(clientB, "reserve_action_execution", {
+    const reserved = await mcp<ActionProposalView>(clientB, "record_action", {
+      action: "reserve",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: (approved.body.result as ActionProposalView).proposal.revision,
@@ -452,7 +483,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     // The executor could not even submit (definite failure at the boundary):
     // no provider run exists, but the signed completion still arrives and is
     // recorded as provider evidence, not as an executor assertion.
-    const receipt = await mcp<ActionReceipt>(clientB, "record_action_outcome", {
+    const receipt = await mcp<ActionReceipt>(clientB, "record_action", {
+      action: "outcome",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: reserved.proposal.revision,
@@ -470,23 +502,26 @@ describe("ACT-001 two-harness continuation fixture", () => {
     const ingress = await postIngress("act001-delivery-deffail");
     expect(ingress).toEqual({ status: 200, body: { ok: true, result: { outcome: "accepted" } } });
 
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(view.proposal.status).toBe("submission_failed");
     expect(view.latestReceipt?.outcome).toBe("definite_failure");
     expect(view.latestReceipt?.recordedBy.actorId).toBe(ACT001.agents.executing);
     expect(view.signedObservation?.conclusion).toBe("failure");
     expect(view.signedObservation?.attempt).toBe(2);
-    const observation = await mcp<Finding>(clientA, "get_finding", {
+    const observation = await mcp<Finding>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      findingId: view.signedObservation!.findingId,
+      kind: "finding",
+      id: view.signedObservation!.findingId,
     });
     expect(observation.summary).toBe("Verification attempt 2 completed: failure");
-    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "list_action_receipts", {
+    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "get_activity", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      objectType: "action_proposal",
+      objectId: proposed.proposal.id,
     });
     expect(receipts.items.map((item) => item.outcome)).toEqual(["definite_failure"]);
     expect(JSON.stringify(view)).not.toContain(SIMULATED_GITHUB_CREDENTIAL);
@@ -508,7 +543,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       },
       service,
     );
-    const proposed = await mcp<ActionProposalView>(clientA, "propose_action", {
+    const proposed = await mcp<ActionProposalView>(clientA, "record_action", {
+      action: "propose",
       ...proposeInput,
       requestKey: "d7-reconcile-propose",
     });
@@ -520,7 +556,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
       decision: "approve",
       requestKey: "d7-reconcile-approve",
     });
-    const reserved = await mcp<ActionProposalView>(clientB, "reserve_action_execution", {
+    const reserved = await mcp<ActionProposalView>(clientB, "record_action", {
+      action: "reserve",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: (approved.body.result as ActionProposalView).proposal.revision,
@@ -531,7 +568,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     const beforeReceipt = await postIngress("act001-delivery-reconcile");
     expect(beforeReceipt.body.result?.outcome).toBe("accepted");
 
-    const unknown = await mcp<ActionReceipt>(clientB, "record_action_outcome", {
+    const unknown = await mcp<ActionReceipt>(clientB, "record_action", {
+      action: "outcome",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: reserved.proposal.revision,
@@ -545,9 +583,10 @@ describe("ACT-001 two-harness continuation fixture", () => {
       requestKey: "d7-reconcile-unknown",
     });
     expect(unknown.outcome).toBe("unknown");
-    const mid = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const mid = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(mid.proposal.status).toBe("submission_unknown");
 
@@ -555,7 +594,8 @@ describe("ACT-001 two-harness continuation fixture", () => {
     // unknown receipt stays, and the signed provider observation stays the
     // failure event that actually arrived. A reconciled submission is not
     // proof the tests passed.
-    const reconciled = await mcp<ActionReceipt>(clientB, "record_action_outcome", {
+    const reconciled = await mcp<ActionReceipt>(clientB, "record_action", {
+      action: "outcome",
       workspaceId: ACT001.workspace,
       proposalId: proposed.proposal.id,
       revision: mid.proposal.revision,
@@ -574,16 +614,18 @@ describe("ACT-001 two-harness continuation fixture", () => {
     expect(reconciled.outcome).toBe("reconciled_accepted");
     expect(reconciled.resolvesReceiptId).toBe(unknown.id);
 
-    const view = await mcp<ActionProposalView>(clientA, "get_action_proposal", {
+    const view = await mcp<ActionProposalView>(clientA, "get_record", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      kind: "action_proposal",
+      id: proposed.proposal.id,
     });
     expect(view.proposal.status).toBe("submission_accepted");
     expect(view.latestReceipt?.outcome).toBe("reconciled_accepted");
     expect(view.signedObservation?.conclusion).toBe("failure");
-    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "list_action_receipts", {
+    const receipts = await mcp<{ items: ActionReceipt[] }>(clientA, "get_activity", {
       workspaceId: ACT001.workspace,
-      proposalId: proposed.proposal.id,
+      objectType: "action_proposal",
+      objectId: proposed.proposal.id,
     });
     expect(receipts.items.map((item) => item.outcome).sort()).toEqual(["reconciled_accepted", "unknown"]);
     expect(JSON.stringify(view)).not.toContain(SIMULATED_GITHUB_CREDENTIAL);

@@ -88,18 +88,37 @@ const MEM_HTTP_ADDITIONS = ["get_memory_health"] as const;
 const FAC_HTTP_ADDITIONS = ["get_workspace_attention"] as const;
 // Workspace conversation (v1.36): bounded messages. HTTP only; no MCP tool.
 const CONVERSATION_HTTP_ADDITIONS = ["add_message", "list_messages"] as const;
+// Production Needs you inbox and workspace presence. HTTP, CLI, and Viewer only; no MCP tool.
+const NEEDS_YOU_HTTP_ADDITIONS = ["list_needs_you", "list_workspace_presence"] as const;
 
-const EXPECTED_MCP_ADDITIONS = [
-  "propose_action",
-  "reserve_action_execution",
-  "record_action_outcome",
-  "get_action_proposal",
-  "list_action_proposals",
-  "list_action_receipts",
-  // MEM-001 step 3: deliberate read-only addition.
+// Post-collapse MCP tree (audit 2026-12-18 section 2, founder decision
+// 2026-12-19): the former per-method tools folded into mode tools, so the
+// additive baseline arithmetic no longer applies; the tree is pinned whole.
+const EXPECTED_MCP_TOOLS = [
+  "accept_decision",
+  "add_artifact",
+  "add_decision",
+  "add_finding",
+  "correct_finding",
+  "get_activity",
   "get_memory_health",
-  // FAC-001 slice 1 (A2.11): deliberate read-only addition.
+  "get_record",
   "get_workspace_attention",
+  "get_workspace_changes",
+  "get_workspace_context",
+  "list_records",
+  "list_workspaces",
+  "manage_decision_basis",
+  "manage_finding_evidence",
+  "manage_workspace",
+  "recall_workspace",
+  "record_action",
+  "register_agent_session",
+  "retire_decision",
+  "upsert_goal",
+  "upsert_task",
+  "whoami",
+  "withdraw_finding",
 ] as const;
 
 describe("ACT-001 D1 baseline preservation", () => {
@@ -115,7 +134,8 @@ describe("ACT-001 D1 baseline preservation", () => {
         SES_HTTP_ADDITIONS.length +
         MEM_HTTP_ADDITIONS.length +
         FAC_HTTP_ADDITIONS.length +
-        CONVERSATION_HTTP_ADDITIONS.length,
+        CONVERSATION_HTTP_ADDITIONS.length +
+        NEEDS_YOU_HTTP_ADDITIONS.length,
     );
     expect(new Set(CAMPFIRE_HTTP_METHODS).size).toBe(CAMPFIRE_HTTP_METHODS.length);
     const added = CAMPFIRE_HTTP_METHODS.filter((method) => !frozen.methods.includes(method));
@@ -126,19 +146,15 @@ describe("ACT-001 D1 baseline preservation", () => {
         ...MEM_HTTP_ADDITIONS,
         ...FAC_HTTP_ADDITIONS,
         ...CONVERSATION_HTTP_ADDITIONS,
+        ...NEEDS_YOU_HTTP_ADDITIONS,
       ].sort(),
     );
   });
 
-  it("pins v1.25 MCP tools (40) plus exactly the 6 ACT-001 agent tools and MEM-001 get_memory_health", () => {
-    const frozen = baselineLines("mcp-tool-names-playbook-off.txt");
-    expect(frozen).toHaveLength(40);
-    expect(ANSWER_KEY.baseline.mcpToolsOff).toBe(40);
-    expect(ANSWER_KEY.interfaces.mcpTools).toBe(6);
-    expect(MCP_TOOL_NAMES).toHaveLength(frozen.length + EXPECTED_MCP_ADDITIONS.length);
+  it("pins the collapsed MCP tool tree (24 tools) including the ACT-001 action surface", () => {
+    expect(MCP_TOOL_NAMES).toHaveLength(24);
     expect(new Set(MCP_TOOL_NAMES).size).toBe(MCP_TOOL_NAMES.length);
-    const added = MCP_TOOL_NAMES.filter((tool) => !frozen.includes(tool));
-    expect([...added].sort()).toEqual([...EXPECTED_MCP_ADDITIONS].sort());
+    expect([...MCP_TOOL_NAMES].sort()).toEqual([...EXPECTED_MCP_TOOLS].sort());
     // Human-only review/cancel never become agent MCP tools.
     expect(MCP_TOOL_NAMES).not.toContain("review_action");
     expect(MCP_TOOL_NAMES).not.toContain("cancel_action");
@@ -154,13 +170,15 @@ describe("ACT-001 D1 baseline preservation", () => {
     // write channel — as the one catalog name past the SHR-001 family.
     const retired = ["dashboard"];
     const visible = CLI_COMMAND_NAMES.filter((name) => name !== "playbook");
-    expect(visible).toHaveLength(frozen.length + 10 - retired.length);
+    expect(visible).toHaveLength(frozen.length + 12 - retired.length);
     const added = visible.filter((name) => !frozen.includes(name));
     expect(added).toEqual([
       "update",
       "memory-health",
       "attention",
+      "needs-you",
       "actions",
+      "github",
       "publish",
       "publish-status",
       "publish-recover",
@@ -189,6 +207,8 @@ describe("ACT-001 D1 baseline preservation", () => {
         "list_agent_sessions",
         "get_agent_session_watch",
         "get_workspace_attention",
+        "list_needs_you",
+        "list_workspace_presence",
         "get_action_proposal",
         // Workspace conversation: the Viewer reads messages; it still refuses every write.
         "list_messages",
@@ -261,7 +281,7 @@ describe("ACT-001 D1 baseline preservation", () => {
     // The Step 0 answer key stays pinned to the released v1.25.0 baseline;
     // release preparation moves the package to the separately decided target.
     expect(ANSWER_KEY.baseline.package).toBe("1.25.0");
-    expect(pkg.version).toBe("1.37.0");
+    expect(pkg.version).toBe("1.38.0");
     const orientation = baselineJson<{ topKeys: string[] }>("orientation-projection.json");
     expect(orientation.topKeys).toHaveLength(26);
     expect(ANSWER_KEY.baseline.orientationTopKeys).toBe(26);

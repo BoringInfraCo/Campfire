@@ -45,14 +45,8 @@ const ACTION_HTTP_METHODS = [
   "list_action_receipts",
 ] as const;
 
-const ACTION_MCP_TOOLS = [
-  "propose_action",
-  "reserve_action_execution",
-  "record_action_outcome",
-  "get_action_proposal",
-  "list_action_proposals",
-  "list_action_receipts",
-] as const;
+// Collapsed tree: the six former action tools map onto these four.
+const ACTION_MCP_TOOLS = ["record_action", "get_record", "list_records", "get_activity"] as const;
 
 let store: CampfireStore;
 let service: CampfireService;
@@ -101,7 +95,7 @@ describe("HTTP /v1/call dispatch", () => {
     // 58 ACT-001 methods + FAC-001 `get_workspace_attention` (contract A2.11: the only HTTP addition) = 59.
     // SES-001 A3 adds five session methods (instruct, decide, grant, revoke, list instructions) and the
     // conversation capability adds add_message + list_messages on top of the 63 at HEAD: 63 + 5 + 2 = 70.
-    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(70);
+    expect(CAMPFIRE_HTTP_METHODS).toHaveLength(72);
     expect(CAMPFIRE_HTTP_METHODS).toEqual(expect.arrayContaining([...ACTION_HTTP_METHODS]));
     for (const method of ACTION_HTTP_METHODS) {
       expect(isDeliveryEligibleMethod(method)).toBe(false);
@@ -210,7 +204,7 @@ describe("HTTP /v1/call dispatch", () => {
 });
 
 describe("MCP tools", () => {
-  it("registers the six action tools and omits review_action and cancel_action", async () => {
+  it("registers the collapsed action tools and omits review_action and cancel_action", async () => {
     const server = createCampfireMcpServer({
       service,
       identity: { ctx: { actor: OWNER } },

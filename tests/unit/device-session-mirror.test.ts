@@ -8,7 +8,7 @@ import { ensureHarnessAgents } from "../../src/bootstrap/listen.js";
 import { startLocalWorkspace } from "../../src/bootstrap/local-workspace.js";
 import { loadCredentials } from "../../src/bootstrap/profile.js";
 import { runCliEntry } from "../../src/cli/index.js";
-import { Unauthorized, ValidationError } from "../../src/domain/errors.js";
+import { SessionNotFound, Unauthorized, ValidationError, WorkspaceNotFound } from "../../src/domain/errors.js";
 import { createCounterIdSource } from "../../src/domain/ids.js";
 import { deriveSessionRuntimeState, SESSION_LEASE_MS } from "../../src/domain/session-runtime.js";
 import type { ActorRef } from "../../src/domain/types.js";
@@ -63,6 +63,7 @@ describe("local device session mirror", () => {
     existing?: CampfireStore,
     rememberDeviceAgent?: (agent: { harness: string }, token: string) => void,
     identities = true,
+    deviceProfile?: () => { mode?: string },
   ): void {
     now = START;
     store = existing ?? openInMemoryStore();
@@ -70,7 +71,7 @@ describe("local device session mirror", () => {
       store,
       idSource: createCounterIdSource(),
       clock: () => now,
-      deviceProfile: () => ({ mode }),
+      deviceProfile: deviceProfile ?? (() => ({ mode })),
       ...(rememberDeviceAgent === undefined ? {} : { rememberDeviceAgent }),
     });
     if (!identities) return;
@@ -211,6 +212,266 @@ describe("local device session mirror", () => {
     expect(store.listAgentSessions(workspace.workspaceId)).toHaveLength(3);
   });
 
+  it("attaches an observed session to another workspace and task on the same row", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId, { folderName: "OnlyBasename", state: "running" });
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    const task = service.createTask(humanCtx, { workspaceId: target.id, title: "Attach task" });
+    const secondTask = service.createTask(humanCtx, { workspaceId: target.id, title: "Second task" });
+    const before = store.getAgentSession(observed.sessionId)!;
+    const reportBefore = store.getAgentSessionRuntime(observed.sessionId)!;
+    const attach = (taskId?: string) =>
+      service.attachDeviceSession(humanCtx, {
+        sessionId: observed.sessionId,
+        workspaceId: target.id,
+        ...(taskId === undefined ? {} : { taskId }),
+      });
+    const targetContributions = () =>
+      store.listContributions(target.id).filter(
+        (contribution) => contribution.objectType === "agent_session" && contribution.objectId === observed.sessionId,
+      );
+
+    expect(attach(task.id)).toEqual({ sessionId: observed.sessionId, workspaceId: target.id, taskId: task.id });
+    expect(store.getAgentSession(observed.sessionId)).toEqual({ ...before, workspaceId: target.id, taskId: task.id });
+    expect(store.listAgentSessions(macId)).toEqual([]);
+    expect(store.listAgentSessions(target.id).map((row) => row.id)).toEqual([observed.sessionId]);
+    expect(store.getAgentSessionRuntime(observed.sessionId)).toEqual({
+      ...reportBefore,
+      workspaceId: target.id,
+      taskId: task.id,
+    });
+    expect(targetContributions()).toHaveLength(1);
+    expect(targetContributions()[0]).toMatchObject({
+      action: "update",
+      payload: { workspaceId: target.id, taskId: task.id, previousWorkspaceId: macId },
+    });
+
+    // An unchanged repeat succeeds without a second contribution.
+    expect(attach(task.id)).toEqual({ sessionId: observed.sessionId, workspaceId: target.id, taskId: task.id });
+    expect(targetContributions()).toHaveLength(1);
+
+    const taskChanged = attach(secondTask.id);
+    expect(taskChanged).toEqual({ sessionId: observed.sessionId, workspaceId: target.id, taskId: secondTask.id });
+    expect(store.getAgentSession(observed.sessionId)?.taskId).toBe(secondTask.id);
+    expect(store.getAgentSessionRuntime(observed.sessionId)?.taskId).toBe(secondTask.id);
+    expect(targetContributions()).toHaveLength(2);
+    expect(targetContributions()[1]?.payload).toMatchObject({ taskId: secondTask.id, previousTaskId: task.id });
+
+    // Omitting taskId clears the previous task.
+    expect(attach()).toEqual({ sessionId: observed.sessionId, workspaceId: target.id });
+    expect(store.getAgentSession(observed.sessionId)?.taskId).toBeUndefined();
+    expect(store.getAgentSessionRuntime(observed.sessionId)?.taskId).toBeUndefined();
+    expect(store.getAgentSessionRuntime(observed.sessionId)?.workspaceId).toBe(target.id);
+    expect(targetContributions()).toHaveLength(3);
+  });
+
+  it("keeps an attached session observed in its target workspace and task", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const first = observe(macId, { state: "running", title: "Before" });
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    const task = service.createTask(humanCtx, { workspaceId: target.id, title: "Attach task" });
+    service.attachDeviceSession(humanCtx, {
+      sessionId: first.sessionId,
+      workspaceId: target.id,
+      taskId: task.id,
+    });
+
+    advance(60_000);
+    const updated = observe(macId, { state: "running", title: "After", folderName: "RenamedBasename" });
+    expect(updated).toMatchObject({
+      sessionId: first.sessionId,
+      workspaceId: target.id,
+      title: "After",
+      state: "running",
+      folderName: "RenamedBasename",
+    });
+    expect(store.listAgentSessions(macId)).toEqual([]);
+    expect(store.listAgentSessions(target.id)).toHaveLength(1);
+    expect(store.getAgentSessionRuntime(first.sessionId)).toMatchObject({
+      workspaceId: target.id,
+      taskId: task.id,
+      state: "running",
+      sequence: 2,
+    });
+
+    advance(1_000);
+    const idle = observe(macId, { state: "idle", title: "After" });
+    expect(idle).toMatchObject({ sessionId: first.sessionId, workspaceId: target.id, state: "idle" });
+    expect(store.getAgentSessionRuntime(first.sessionId)).toMatchObject({
+      workspaceId: target.id,
+      taskId: task.id,
+      state: "idle",
+      sequence: 3,
+    });
+    expect(store.getAgentSession(first.sessionId)).toMatchObject({
+      workspaceId: target.id,
+      taskId: task.id,
+      observedTitle: "After",
+      folderName: "RenamedBasename",
+    });
+  });
+
+  it("rejects attach for agents, non-observed sessions and non-owners", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId);
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    const agent = store.listAgents("team_1").find((candidate) => candidate.harness === "opencode")!;
+    const agentCtx: ActorContext = { actor: { actorId: agent.id, actorType: "agent" } };
+    expect(
+      thrown(() => service.attachDeviceSession(agentCtx, { sessionId: observed.sessionId, workspaceId: target.id })),
+    ).toBeInstanceOf(Unauthorized);
+    expect(store.getAgentSession(observed.sessionId)?.workspaceId).toBe(macId);
+
+    const regular = service.registerAgentSession(agentCtx, {
+      agentId: agent.id,
+      workspaceId: macId,
+      harness: "opencode",
+    });
+    const notObserved = thrown(() =>
+      service.attachDeviceSession(humanCtx, { sessionId: regular.id, workspaceId: target.id }),
+    );
+    expect(notObserved).toBeInstanceOf(ValidationError);
+    expect((notObserved as ValidationError).details?.field).toBe("sessionId");
+
+    expect(
+      thrown(() => service.attachDeviceSession(humanCtx, { sessionId: "ses_missing", workspaceId: target.id })),
+    ).toBeInstanceOf(SessionNotFound);
+
+    store.createHuman({ id: "hum_2", teamId: "team_1", displayName: "Grace", createdAt: START });
+    store.addParticipant({
+      workspaceId: target.id,
+      actor: { actorId: "hum_2", actorType: "human" },
+      role: "member",
+      joinedAt: START,
+    });
+    expect(
+      thrown(() =>
+        service.attachDeviceSession(
+          { actor: { actorId: "hum_2", actorType: "human" } },
+          { sessionId: observed.sessionId, workspaceId: target.id },
+        ),
+      ),
+    ).toBeInstanceOf(Unauthorized);
+    expect(store.getAgentSession(observed.sessionId)?.workspaceId).toBe(macId);
+  });
+
+  it("validates the attach target workspace, task and viewer role", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId);
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    expect(
+      thrown(() =>
+        service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: "ws_missing" }),
+      ),
+    ).toBeInstanceOf(WorkspaceNotFound);
+
+    const other = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Other" });
+    const otherTask = service.createTask(humanCtx, { workspaceId: other.id, title: "Elsewhere" });
+    for (const taskId of [otherTask.id, "task_missing"]) {
+      const wrong = thrown(() =>
+        service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id, taskId }),
+      );
+      expect(wrong).toBeInstanceOf(ValidationError);
+      expect((wrong as ValidationError).details?.field).toBe("taskId");
+    }
+
+    service.updateWorkspace(humanCtx, { workspaceId: target.id, status: "completed" });
+    const inactive = thrown(() =>
+      service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id }),
+    );
+    expect(inactive).toBeInstanceOf(ValidationError);
+    expect((inactive as ValidationError).details?.field).toBe("workspaceId");
+
+    const viewing = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Viewing" });
+    store.updateParticipantRole(viewing.id, HUMAN, "viewer");
+    expect(
+      thrown(() =>
+        service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: viewing.id }),
+      ),
+    ).toBeInstanceOf(Unauthorized);
+    expect(store.getAgentSession(observed.sessionId)?.workspaceId).toBe(macId);
+  });
+
+  it("rejects an attach on a remote profile before any write", () => {
+    let mode = "local";
+    arrange("local", undefined, undefined, true, () => ({ mode }));
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId);
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    mode = "remote";
+    const remote = thrown(() =>
+      service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id }),
+    );
+    expect(remote).toBeInstanceOf(ValidationError);
+    expect(remote.message).toMatch(/remote/);
+    expect(store.getAgentSession(observed.sessionId)?.workspaceId).toBe(macId);
+  });
+
+  it("refuses moving an actively shared session and re-shares it in the new workspace", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId, { state: "running" });
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    const macTask = service.createTask(humanCtx, { workspaceId: macId, title: "Local task" });
+    service.shareAgentSession(humanCtx, { workspaceId: macId, sessionId: observed.sessionId });
+
+    // A task change in the same workspace is allowed while shared.
+    expect(
+      service.attachDeviceSession(humanCtx, {
+        sessionId: observed.sessionId,
+        workspaceId: macId,
+        taskId: macTask.id,
+      }),
+    ).toEqual({ sessionId: observed.sessionId, workspaceId: macId, taskId: macTask.id });
+
+    const refused = thrown(() =>
+      service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id }),
+    );
+    expect(refused).toBeInstanceOf(ValidationError);
+    expect(refused.message).toMatch(/Unshare/);
+    expect(store.getAgentSession(observed.sessionId)?.workspaceId).toBe(macId);
+
+    service.unshareAgentSession(humanCtx, { workspaceId: macId, sessionId: observed.sessionId });
+    expect(
+      service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id }),
+    ).toEqual({ sessionId: observed.sessionId, workspaceId: target.id });
+    service.shareAgentSession(humanCtx, { workspaceId: target.id, sessionId: observed.sessionId });
+    expect(store.getAgentSessionShare(observed.sessionId)).toMatchObject({
+      sessionId: observed.sessionId,
+      workspaceId: target.id,
+    });
+    expect(store.getAgentSessionShare(observed.sessionId)?.revokedAt).toBeUndefined();
+    expect(store.listActiveAgentSessionShareIds(target.id)).toEqual([observed.sessionId]);
+    expect(store.listActiveAgentSessionShareIds(macId)).toEqual([]);
+  });
+
+  it("lists observed sessions with observed true and hides keys and folder names", () => {
+    arrange();
+    const macId = service.ensureDeviceWorkspace(humanCtx, {}).workspaceId;
+    const observed = observe(macId, { folderName: "HiddenFolder" });
+    const agent = store.listAgents("team_1").find((candidate) => candidate.harness === "opencode")!;
+    const agentCtx: ActorContext = { actor: { actorId: agent.id, actorType: "agent" } };
+    const regular = service.registerAgentSession(agentCtx, {
+      agentId: agent.id,
+      workspaceId: macId,
+      harness: "opencode",
+    });
+    const page = service.listAgentSessions(humanCtx, { workspaceId: macId });
+    expect(page.sessions.find((session) => session.id === observed.sessionId)?.observed).toBe(true);
+    expect(page.sessions.find((session) => session.id === regular.id)?.observed).toBe(false);
+    expect(JSON.stringify(page)).not.toMatch(/HiddenFolder|opencode:ses_1|externalKey|folderName/);
+
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    service.attachDeviceSession(humanCtx, { sessionId: observed.sessionId, workspaceId: target.id });
+    const moved = service.listAgentSessions(humanCtx, { workspaceId: target.id });
+    expect(moved.sessions.find((session) => session.id === observed.sessionId)?.observed).toBe(true);
+    expect(JSON.stringify(moved)).not.toMatch(/HiddenFolder|opencode:ses_1|externalKey|folderName/);
+  });
+
   it("stores idle until the lease expires and then derives unknown", () => {
     arrange();
     const workspace = service.ensureDeviceWorkspace(humanCtx, {});
@@ -334,6 +595,16 @@ describe("local device session mirror", () => {
     const report = store.getAgentSessionRuntime((observed as { sessionId: string }).sessionId);
     expect(report?.expiresAt).toBeUndefined();
     expect(deriveSessionRuntimeState({ report, now: new Date(Date.parse(now) + SESSION_LEASE_MS).toISOString() })).toBe("exited");
+    const target = service.createWorkspace(humanCtx, { teamId: "team_1", name: "Target" });
+    const task = service.createTask(humanCtx, { workspaceId: target.id, title: "Dispatch task" });
+    const sessionId = (observed as { sessionId: string }).sessionId;
+    const attached = dispatchCampfireMethod(service, humanCtx, "attach_device_session", {
+      sessionId,
+      workspaceId: target.id,
+      taskId: task.id,
+    });
+    expect(attached).toEqual({ sessionId, workspaceId: target.id, taskId: task.id });
+    expect(store.getAgentSession(sessionId)).toMatchObject({ workspaceId: target.id, taskId: task.id });
     expect(thrown(() => dispatchCampfireMethod(service, humanCtx, "register_agent_session", {
       agentId: store.listAgents("team_1")[0]!.id,
       workspaceId,
@@ -342,10 +613,12 @@ describe("local device session mirror", () => {
 
     expect(CAMPFIRE_HTTP_METHODS).not.toContain("ensure_device_workspace");
     expect(CAMPFIRE_HTTP_METHODS).not.toContain("observe_device_session");
+    expect(CAMPFIRE_HTTP_METHODS).not.toContain("attach_device_session");
     for (const relative of ["src/worker/alpha-usage.ts", "src/worker/async-dispatch.ts", "src/worker/async-service.ts"]) {
       const source = readFileSync(new URL(`../../${relative}`, import.meta.url), "utf8");
       expect(source).not.toContain("ensure_device_workspace");
       expect(source).not.toContain("observe_device_session");
+      expect(source).not.toContain("attach_device_session");
     }
   });
 
@@ -360,40 +633,44 @@ describe("local device session mirror", () => {
       },
     });
     try {
-      const response = await fetch(`${remote.url}/api/call`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ method: "ensure_device_workspace", params: {} }),
-      });
-      const body = await response.json() as { ok: boolean; message?: string };
-      expect(response.status).toBe(400);
-      expect(body.ok).toBe(false);
-      expect(body.message).toMatch(/remote/);
-      expect(called).toBe(false);
+      for (const method of ["ensure_device_workspace", "observe_device_session", "attach_device_session"]) {
+        const response = await fetch(`${remote.url}/api/call`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method, params: {} }),
+        });
+        const body = await response.json() as { ok: boolean; message?: string };
+        expect(response.status).toBe(400);
+        expect(body.ok).toBe(false);
+        expect(body.message).toMatch(/remote/);
+        expect(called).toBe(false);
+      }
     } finally {
       await remote.close();
     }
 
-    let localCalled = false;
+    const localMethods: string[] = [];
     const local = await startCampfireViewer({
       port: 0,
       deviceProfileMode: "local",
       call: (method) => {
-        localCalled = true;
+        localMethods.push(method);
         return Promise.resolve({ method, workspaceId: "ws_local", name: "This Mac" });
       },
     });
     try {
-      const response = await fetch(`${local.url}/api/call`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ method: "observe_device_session", params: { workspaceId: "ws_local" } }),
-      });
-      const body = await response.json() as { ok: boolean; result?: { name?: string } };
-      expect(response.status).toBe(200);
-      expect(body.ok).toBe(true);
-      expect(body.result?.name).toBe("This Mac");
-      expect(localCalled).toBe(true);
+      for (const method of ["ensure_device_workspace", "observe_device_session", "attach_device_session"]) {
+        const response = await fetch(`${local.url}/api/call`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method, params: { workspaceId: "ws_local" } }),
+        });
+        const body = await response.json() as { ok: boolean; result?: { name?: string } };
+        expect(response.status).toBe(200);
+        expect(body.ok).toBe(true);
+        expect(body.result?.name).toBe("This Mac");
+      }
+      expect(localMethods).toEqual(["ensure_device_workspace", "observe_device_session", "attach_device_session"]);
     } finally {
       await local.close();
     }
@@ -679,7 +956,7 @@ describe("local device session mirror", () => {
       });
     const json = { "content-type": "application/json" };
     try {
-      for (const method of ["ensure_device_workspace", "observe_device_session"]) {
+      for (const method of ["ensure_device_workspace", "observe_device_session", "attach_device_session"]) {
         expect(await post({ ...json, origin: "https://evil.example" }, method)).toBe(403);
         expect(await post({ ...json, origin: "null" }, method)).toBe(403);
         expect(await post({ ...json, origin: viewer.url }, method)).toBe(403);
@@ -712,14 +989,16 @@ describe("local device session mirror", () => {
       },
     });
     try {
-      const response = await fetch(`${viewer.url}/api/call`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ method: "observe_device_session", params: {} }),
-      });
-      expect(response.status).toBe(400);
-      expect((await response.json() as { message: string }).message).toMatch(/remote profile/);
-      expect(called).toBe(false);
+      for (const method of ["ensure_device_workspace", "observe_device_session", "attach_device_session"]) {
+        const response = await fetch(`${viewer.url}/api/call`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method, params: {} }),
+        });
+        expect(response.status).toBe(400);
+        expect((await response.json() as { message: string }).message).toMatch(/remote profile/);
+        expect(called).toBe(false);
+      }
     } finally {
       await viewer.close();
     }

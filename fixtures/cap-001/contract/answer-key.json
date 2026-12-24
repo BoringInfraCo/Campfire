@@ -111,7 +111,8 @@
       "id": "task_cap001_b01",
       "summary": "Earlier blocked work 01",
       "reason": "unassigned_blocked_task",
-      "orientationHint": true
+      "orientationHint": true,
+      "contributionHint": "Use upsert_task for task task_cap001_b01"
     }
   },
   "decision": {

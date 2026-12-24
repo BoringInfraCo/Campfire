@@ -68,6 +68,38 @@ export function readCampfireSessionId(
   return sessionId.length > 0 ? sessionId : undefined;
 }
 
+export const MCP_TOOLSET_NAMES = ["reads", "writes"] as const;
+export type McpToolsetName = (typeof MCP_TOOLSET_NAMES)[number];
+
+/** Read-only MCP scoping: CAMPFIRE_MCP_READ_ONLY=1 or --read-only (same shape as CAMPFIRE_PLAYBOOK). */
+export function readMcpReadOnly(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv.slice(2),
+): boolean {
+  return (env.CAMPFIRE_MCP_READ_ONLY ?? "").trim() === "1" || argv.includes("--read-only");
+}
+
+/**
+ * Toolset narrowing: CAMPFIRE_MCP_TOOLSETS=reads,writes or --toolsets=reads.
+ * Unknown names fail at startup with a ValidationError, never silently widen.
+ */
+export function readMcpToolsets(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: string[] = process.argv.slice(2),
+): McpToolsetName[] | undefined {
+  const raw = pickFlagOrEnv(argv, "toolsets", env, "CAMPFIRE_MCP_TOOLSETS");
+  if (raw.length === 0) return undefined;
+  const names = raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
+  const invalid = names.filter((name) => !(MCP_TOOLSET_NAMES as readonly string[]).includes(name));
+  if (invalid.length > 0) {
+    throw new ValidationError(
+      `Invalid MCP toolset(s) "${invalid.join(",")}": expected a subset of ${MCP_TOOLSET_NAMES.join(",")} (CAMPFIRE_MCP_TOOLSETS / --toolsets)`,
+      { field: "toolsets", value: raw },
+    );
+  }
+  return names as McpToolsetName[];
+}
+
 export function resolveServerIdentity(
   env: NodeJS.ProcessEnv = process.env,
   argv: string[] = process.argv.slice(2),

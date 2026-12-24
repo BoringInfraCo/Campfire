@@ -8,8 +8,9 @@
  *
  * Endpoint resolution is operator-controlled and validated with the same
  * endpoint rules as the rest of Campfire: HTTPS, except loopback HTTP for local
- * testing. An unset endpoint disables delivery rather than defaulting to a
- * hard-coded host, so a fork or an offline install never reports anywhere.
+ * testing. When telemetry is enabled, an unset or empty endpoint falls back to
+ * the documented production endpoint; CAMPFIRE_TELEMETRY_URL overrides it, and
+ * only an invalid endpoint disables delivery. Opt out with CAMPFIRE_TELEMETRY=0.
  */
 import { canonicalEndpoint } from "../bootstrap/endpoint.js";
 import { installedCampfireVersion } from "../bootstrap/version.js";
@@ -58,9 +59,9 @@ export const DEFAULT_TELEMETRY_ENDPOINT =
 
 /**
  * Resolve everything a send needs, or return undefined when delivery must not
- * happen: telemetry disabled, no endpoint configured, or an endpoint that fails
- * validation. An invalid endpoint disables delivery; it is never repaired by
- * guessing a different host.
+ * happen: telemetry disabled, or the selected endpoint (the operator override,
+ * or the production default when unset/empty) fails validation. An invalid
+ * endpoint disables delivery; it is never repaired by guessing a different host.
  */
 export function resolveTelemetryTarget(
   options: TelemetryReportOptions & { env?: NodeJS.ProcessEnv } = {},

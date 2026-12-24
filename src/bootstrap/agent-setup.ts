@@ -49,6 +49,12 @@ export interface SetupStep {
 export interface AgentSetupReport {
   harness: SetupHarness;
   ready: boolean;
+  /**
+   * `"configured_no_agent_read"` once the harness is connected (done or
+   * already connected): Campfire is configured, but no agent read through it
+   * has been observed, so readiness must not claim activation happened.
+   */
+  activation: "configured_no_agent_read" | "not_configured";
   steps: SetupStep[];
   /** Things only the person can do. Campfire cannot confirm they happened. */
   humanSteps: string[];
@@ -314,6 +320,8 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
   return {
     harness,
     ready: steps.every((step) => step.status !== "failed"),
+    activation:
+      connect?.status === "done" || connect?.status === "skipped" ? "configured_no_agent_read" : "not_configured",
     steps,
     humanSteps,
     apiUrl: profile.url,
@@ -325,6 +333,9 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
 export function formatAgentSetupReport(report: AgentSetupReport): string {
   return [
     `Campfire setup for ${HARNESS_LABEL[report.harness]}`,
+    report.activation === "configured_no_agent_read"
+      ? `activation: ${report.activation} (configured; no agent read through it observed yet)`
+      : `activation: ${report.activation}`,
     ...report.steps.map((step) => `  ${step.status.padEnd(8)}${step.id}: ${step.detail}`),
     ...(report.humanSteps.length > 0 ? ["", "You need to:", ...report.humanSteps.map((step) => `  - ${step}`)] : []),
     "",

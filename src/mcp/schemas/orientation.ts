@@ -43,7 +43,8 @@ const decision = () =>
     predecessorId: str().optional(),
     successorId: str().optional(),
   });
-const artifact = () => rec();
+const accessibility = () => z.enum(["local-path", "remote-url", "other-scheme", "unparsed"]).optional();
+const artifact = () => rec({ accessibility: accessibility() });
 // Lean form for legacy arrays that repeat the slices: id plus the decision-relevant flags.
 const lean = (extra: Record<string, z.ZodType> = {}) =>
   lo({ id: str(), createdAt: str().optional(), ...extra });
@@ -138,6 +139,10 @@ export const getWorkspaceContextOutput = {
     summary: z.string(),
     reason: z.string(),
     orientationHint: z.boolean(),
+    basisDecisionId: str().optional(),
+    basisRationale: str().optional(),
+    evidenceArtifactIds: strArr().optional(),
+    contributionHint: str().optional(),
   }),
   alignment: lo({
     status: z.enum(["open", "established", "unspecified"]),

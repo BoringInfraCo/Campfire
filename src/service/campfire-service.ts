@@ -33,6 +33,18 @@ import { projectAgentSessionWatch } from "./session-watch.js";
 import { clampWatchLimit, isShareActive, parseWatchAfter } from "../domain/session-watch.js";
 import { deriveSessionWatchState } from "../domain/session-watch.js";
 import {
+  attentionItemToInboxItem,
+  livePresencePeople,
+  pageNeedsYouInbox,
+  sharedSessionToInboxItem,
+  validateNeedsYouLimit,
+  type ListNeedsYouInput,
+  type ListWorkspacePresenceInput,
+  type NeedsYouInboxItem,
+  type NeedsYouInboxResult,
+  type WorkspacePresenceResult,
+} from "./needs-you-read.js";
+import {
   INSTRUCTION_ACCEPTED_TTL_MS,
   INSTRUCTION_PENDING_MAX,
   INSTRUCTION_RECENT_LIMIT,
@@ -157,6 +169,8 @@ import {
   type RecordActionOutcomeInput,
   type RecordHistoryPage,
   type EnsureDeviceWorkspaceResult,
+  type AttachDeviceSessionInput,
+  type AttachDeviceSessionResult,
   type ObserveDeviceSessionInput,
   type ObserveDeviceSessionResult,
   type RegisterAgentSessionInput,
@@ -231,6 +245,7 @@ import { InvitationAlreadyIssued, InvitationLimitReached,
   WorkspaceNotFound,
 } from "../domain/errors.js";
 import {
+  boundedDecisionRationale,
   decodeRecallCursor,
   prepareRecallQuery,
   projectHandoffPacket as fitHandoffPacket,
@@ -1120,7 +1135,40 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
     needsYou: AttentionItem[],
     needsAttention: AttentionItem[],
     tasks: Task[],
+    caller: ActorRef,
+    decisions: readonly Decision[] = [],
+    findings: readonly Finding[] = [],
   ): SuggestedNextAction {
+    // Basis fields come only from the already-fetched pages: a cited finding
+    // that is off-page contributes no evidence ids, and nothing is fetched.
+    const decisionBasis = (decisionId: string): Pick<SuggestedNextAction, "basisDecisionId" | "basisRationale" | "evidenceArtifactIds"> => {
+      const decision = decisions.find((candidate) => candidate.id === decisionId);
+      if (decision === undefined) return {};
+      const findingsById = new Map(findings.map((finding) => [finding.id, finding]));
+      const evidenceArtifactIds: string[] = [];
+      for (const citation of decision.citations ?? []) {
+        const finding = findingsById.get(citation.findingId);
+        if (finding === undefined) continue;
+        for (const evidence of finding.evidence ?? []) {
+          if (!evidenceArtifactIds.includes(evidence.artifactId)) {
+            evidenceArtifactIds.push(evidence.artifactId);
+          }
+        }
+      }
+      const rationale = boundedDecisionRationale(decision.rationale).rationale;
+      return {
+        basisDecisionId: decision.id,
+        ...(rationale === undefined ? {} : { basisRationale: rationale }),
+        ...(evidenceArtifactIds.length === 0 ? {} : { evidenceArtifactIds }),
+      };
+    };
+    const taskHint = (taskId: string): Pick<SuggestedNextAction, "contributionHint"> => ({
+      contributionHint: `Use upsert_task for task ${taskId}`,
+    });
+    const decisionHint = (decisionId: string): Pick<SuggestedNextAction, "contributionHint"> => ({
+      contributionHint: `Use accept_decision for decision ${decisionId}`,
+    });
+
     const actionableDecision = needsYou.find(
       (item) => item.reason === "proposed_decision_actionable",
     );
@@ -1131,6 +1179,8 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: actionableDecision.summary,
         reason: "proposed_decision_actionable",
         orientationHint: true,
+        ...decisionBasis(actionableDecision.id),
+        ...decisionHint(actionableDecision.id),
       };
     }
     const assignedBlocked = needsYou.find((item) => item.reason === "assigned_blocked_task");
@@ -1141,6 +1191,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: assignedBlocked.summary,
         reason: "assigned_blocked_task",
         orientationHint: true,
+        ...taskHint(assignedBlocked.id),
       };
     }
     const assignedOpen = needsYou.find((item) => item.reason === "assigned_open_task");
@@ -1151,6 +1202,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: assignedOpen.summary,
         reason: "assigned_open_task",
         orientationHint: true,
+        ...taskHint(assignedOpen.id),
       };
     }
     const unassignedBlocked = needsAttention.find(
@@ -1163,6 +1215,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: unassignedBlocked.summary,
         reason: "unassigned_blocked_task",
         orientationHint: true,
+        ...taskHint(unassignedBlocked.id),
       };
     }
     const teamProposed = needsAttention.find((item) => item.reason === "team_proposed_decision");
@@ -1173,6 +1226,42 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: teamProposed.summary,
         reason: "team_proposed_decision",
         orientationHint: true,
+        ...decisionBasis(teamProposed.id),
+        ...decisionHint(teamProposed.id),
+      };
+    }
+    // Team rungs mirror the team_open_task fallback below: read from the
+    // already-authorized task page, never promoted into needsYou. A blocked
+    // task assigned to the caller (demoted for a viewer) is not a team rung.
+    const oldestTeamBlocked = [...tasks]
+      .filter(
+        (task) =>
+          task.status === "blocked" &&
+          task.assignee !== undefined &&
+          !isAssignedTo(caller, task.assignee),
+      )
+      .sort(compareByUpdatedThenId)[0];
+    if (oldestTeamBlocked !== undefined) {
+      return {
+        kind: "task",
+        id: oldestTeamBlocked.id,
+        summary: oldestTeamBlocked.title,
+        reason: "team_blocked_task",
+        orientationHint: true,
+        ...taskHint(oldestTeamBlocked.id),
+      };
+    }
+    const oldestInProgress = [...tasks]
+      .filter((task) => task.status === "in_progress")
+      .sort(compareByUpdatedThenId)[0];
+    if (oldestInProgress !== undefined) {
+      return {
+        kind: "task",
+        id: oldestInProgress.id,
+        summary: oldestInProgress.title,
+        reason: "team_in_progress_task",
+        orientationHint: true,
+        ...taskHint(oldestInProgress.id),
       };
     }
     const oldestOpen = [...tasks]
@@ -1185,6 +1274,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         summary: oldestOpen.title,
         reason: "team_open_task",
         orientationHint: true,
+        ...taskHint(oldestOpen.id),
       };
     }
     return { kind: "none", summary: "", reason: "none", orientationHint: true };
@@ -1195,6 +1285,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
     workspaceId: string,
     tasks: Task[],
     decisions: Decision[],
+    findings: readonly Finding[] = [],
   ): {
     needsYou: AttentionItem[];
     needsAttention: AttentionItem[];
@@ -1275,7 +1366,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
       needsYou,
       needsAttention,
       currentWork: { inProgressTasks, blockedTasks, acceptedDecisions: accepted },
-      suggestedNextAction: deriveSuggestedNextAction(needsYou, needsAttention, tasks),
+      suggestedNextAction: deriveSuggestedNextAction(needsYou, needsAttention, tasks, ctx.actor, decisions, findings),
     };
   }
 
@@ -1300,6 +1391,38 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
     const workspace = store.getWorkspace(workspaceId);
     if (workspace === undefined) throw new WorkspaceNotFound(workspaceId);
     return workspace;
+  }
+
+  /** Same needsYou rules and ATT-001 coverage as getWorkspaceContext. */
+  function orientationNeedsYou(ctx: ActorContext, workspaceId: string): {
+    needsYou: AttentionItem[];
+    completeUnderRules: boolean;
+  } {
+    const budget = resolveContextBudget();
+    const decisionCounts = store.countObjectsByStatus("decisions", workspaceId);
+    const acceptedCount = statusCount(decisionCounts, "accepted");
+    const proposedCount = statusCount(decisionCounts, "proposed");
+    const decisionLimits = decisionFetchLimits(budget.decisions, {
+      accepted: acceptedCount,
+      proposed: proposedCount,
+    });
+    const acceptedPage =
+      decisionLimits.accepted > 0
+        ? store.pageDecisions(workspaceId, { limit: decisionLimits.accepted, statuses: ["accepted"] })
+        : { items: [], hasMore: false, total: 0 };
+    const proposedPage =
+      decisionLimits.proposed > 0
+        ? store.pageDecisions(workspaceId, { limit: decisionLimits.proposed, statuses: ["proposed"] })
+        : { items: [], hasMore: false, total: 0 };
+    const decisionItems = decorateDecisions([...acceptedPage.items, ...proposedPage.items].sort(compareDecisionKeyset));
+    const decisionTotal = acceptedCount + proposedCount;
+    const taskPage = store.pageTasks(workspaceId, { limit: budget.tasks });
+    const taskTotal = store.countTasks(workspaceId);
+    const orientation = deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems);
+    return {
+      needsYou: orientation.needsYou,
+      completeUnderRules: decisionItems.length >= decisionTotal && taskPage.items.length >= taskTotal,
+    };
   }
 
   function assertRecipient(recipient: ProjectHandoffPacketInput["recipient"]): void {
@@ -1863,28 +1986,52 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
       if (workspace === undefined) {
         throw new WorkspaceNotFound(input.workspaceId);
       }
-      assertWorkspaceTransition(workspace.status, input.status);
+      const nextName = input.name?.trim();
+      if (input.name !== undefined && !nextName) {
+        throw new ValidationError("Workspace name must not be empty", { field: "name" });
+      }
+      if (nextName === undefined && input.status === undefined) {
+        throw new ValidationError("Provide a workspace name or status", { field: "name" });
+      }
+      if (input.status !== undefined) {
+        assertWorkspaceTransition(workspace.status, input.status);
+      }
       const now = clock();
       const onBehalfOf = behalfOf(ctx, input.workspaceId);
       store.transaction(() => {
-        store.updateWorkspace(input.workspaceId, { status: input.status, updatedAt: now });
+        store.updateWorkspace(input.workspaceId, {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          updatedAt: now,
+        });
         const contributionId = record(
           ctx,
           input.workspaceId,
           "update",
           "workspace",
           input.workspaceId,
-          { status: input.status },
+          {
+            ...(nextName !== undefined ? { name: nextName, previousName: workspace.name } : {}),
+            ...(input.status !== undefined ? { status: input.status } : {}),
+          },
           now,
         );
         writeOutbox(ctx, {
-          mutation: { kind: "workspace.updated", from: workspace.status, to: input.status },
+          mutation: {
+            kind: "workspace.updated",
+            ...(input.status !== undefined ? { from: workspace.status, to: input.status } : {}),
+            ...(nextName !== undefined ? { name: nextName, previousName: workspace.name } : {}),
+          },
           occurredAt: now,
           workspaceId: input.workspaceId,
           subjectType: "workspace",
           subjectId: input.workspaceId,
-          summary: workspace.name,
-          data: { name: workspace.name, status: input.status, previousStatus: workspace.status },
+          summary: nextName ?? workspace.name,
+          data: {
+            name: nextName ?? workspace.name,
+            status: input.status ?? workspace.status,
+            previousStatus: workspace.status,
+          },
           contributionId,
           ...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
         });
@@ -2028,7 +2175,8 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
       const participants = omitParticipants ? [] : store.listParticipants(workspaceId).map(resolveParticipant);
       const participantTotal = omitParticipants ? store.countParticipants(workspaceId) : participants.length;
       const goal = store.getGoalForWorkspace(workspaceId);
-      const orientation = deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems);
+      const decoratedFindings = decorateFindings(findingPage.items);
+      const orientation = deriveOrientation(ctx, workspaceId, taskPage.items, decisionItems, decoratedFindings);
       const alignment = deriveRecordedAlignment(decisionItems, taskPage.items, {
         proposedDecisions: proposedCount,
         acceptedDecisions: acceptedCount,
@@ -2070,7 +2218,7 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
         orientationCursor,
         decisions: { items: decisionItems, total: decisionTotal, ...(decisionNext === undefined ? {} : { nextCursor: decisionNext }) },
         findings: {
-          items: decorateFindings(findingPage.items),
+          items: decoratedFindings,
           total: findingTotal,
           ...(pageNextCursor("finding", workspaceId, findingPage) === undefined
             ? {}
@@ -2320,6 +2468,72 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
             : readAttentionCatchUp(input.workspaceId, prepared.since, prepared.sinceToken as string, snapshotTip(snapshot));
         return attentionFromSnapshot(prepared, who, authority, observedAt, snapshot, catchUp);
       });
+    },
+
+    listNeedsYou(ctx: ActorContext, input: ListNeedsYouInput = {}): NeedsYouInboxResult {
+      authorizer.assertAllowed(ctx, "workspace:list");
+      const limit = validateNeedsYouLimit(input.limit);
+      const workspaces = store.listWorkspacesForActor(ctx.actor);
+      const items: NeedsYouInboxItem[] = [];
+      let attentionIncomplete = false;
+      const now = clock();
+      for (const workspace of workspaces) {
+        authorizer.assertAllowed(ctx, "workspace:read", workspace.id);
+        const orientation = orientationNeedsYou(ctx, workspace.id);
+        if (!orientation.completeUnderRules) attentionIncomplete = true;
+        for (const item of orientation.needsYou) {
+          items.push(attentionItemToInboxItem(workspace.id, workspace.name, item));
+        }
+        const sharedIds = [...store.listActiveAgentSessionShareIds(workspace.id)].sort();
+        for (const sessionId of sharedIds) {
+          const session = store.getAgentSession(sessionId);
+          if (session === undefined || session.workspaceId !== workspace.id) continue;
+          const report = store.getAgentSessionRuntime(session.id);
+          const watchState = deriveSessionWatchState({ endedAt: session.endedAt, report, now });
+          const task = session.taskId === undefined ? undefined : store.getTask(session.taskId);
+          const summary =
+            task !== undefined && task.workspaceId === workspace.id
+              ? task.title
+              : (store.getAgent(session.agentId)?.name ?? session.agentId);
+          items.push(
+            sharedSessionToInboxItem({
+              workspaceId: workspace.id,
+              workspaceName: workspace.name,
+              sessionId: session.id,
+              summary,
+              watchState,
+            }),
+          );
+        }
+      }
+      return pageNeedsYouInbox({
+        items,
+        limit,
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        actorType: ctx.actor.actorType,
+        actorId: ctx.actor.actorId,
+        workspacesRead: workspaces.length,
+        attentionIncomplete,
+      });
+    },
+
+    listWorkspacePresence(ctx: ActorContext, input: ListWorkspacePresenceInput): WorkspacePresenceResult {
+      const workspace = requireReadableWorkspace(ctx, input.workspaceId);
+      const now = clock();
+      const rows: Array<{ actorId: string; name: string; sessionId: string; watchState: ReturnType<typeof deriveSessionWatchState> }> = [];
+      for (const sessionId of store.listActiveAgentSessionShareIds(workspace.id)) {
+        const session = store.getAgentSession(sessionId);
+        if (session === undefined || session.workspaceId !== workspace.id) continue;
+        const report = store.getAgentSessionRuntime(session.id);
+        const watchState = deriveSessionWatchState({ endedAt: session.endedAt, report, now });
+        rows.push({
+          actorId: session.humanId,
+          name: store.getHuman(session.humanId)?.displayName ?? session.humanId,
+          sessionId: session.id,
+          watchState,
+        });
+      }
+      return { workspaceId: workspace.id, people: livePresencePeople(rows) };
     },
 
     recallWorkspace(ctx: ActorContext, input: RecallWorkspaceInput) {
@@ -2796,8 +3010,8 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
       const sessionId = store.transaction(() => {
         const existing = store.findAgentSessionByExternalKey(externalKey);
         if (existing !== undefined) {
-          if (existing.workspaceId !== workspace.id || existing.humanId !== human.id) {
-            throw new Conflict("Device session external key already belongs to another workspace or human");
+          if (existing.humanId !== human.id) {
+            throw new Conflict("Device session external key already belongs to another human");
           }
           if (!harnessesMatch(existing.harness, harness)) {
             throw new ValidationError("Device session harness does not match the mirrored session", { field: "harness" });
@@ -2845,8 +3059,13 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
             ...(folderName === undefined ? {} : { folderName }),
           });
         }
+        // Re-attached sessions keep reporting to their actual workspace and task.
         const prepared = prepareObservedRuntimeReport(
-          { id, workspaceId: workspace.id },
+          {
+            id,
+            workspaceId: existing?.workspaceId ?? workspace.id,
+            ...(existing?.taskId === undefined ? {} : { taskId: existing.taskId }),
+          },
           store.getAgentSessionRuntime(id),
           state,
           now,
@@ -2880,6 +3099,67 @@ export function createCampfireService(options: CampfireServiceOptions): Campfire
       };
       if (stored.folderName !== undefined) result.folderName = stored.folderName;
       return result;
+    },
+
+    attachDeviceSession(ctx: ActorContext, input: AttachDeviceSessionInput): AttachDeviceSessionResult {
+      assertLocalDeviceProfile(readDeviceProfile());
+      if (ctx.actor.actorType !== "human") {
+        throw new Unauthorized("An agent may not attach an observed device session");
+      }
+      authorizer.assertAllowed(ctx, "session:attach", input.workspaceId);
+      const session = store.getAgentSession(input.sessionId);
+      if (session === undefined) throw new SessionNotFound(input.sessionId);
+      if (session.humanId !== ctx.actor.actorId) {
+        throw new Unauthorized("Only the owning human may attach an observed device session");
+      }
+      if (session.externalKey === undefined) {
+        throw new ValidationError("Only an observed device session may be attached", { field: "sessionId" });
+      }
+      const workspace = store.getWorkspace(input.workspaceId);
+      if (workspace === undefined) throw new WorkspaceNotFound(input.workspaceId);
+      if (workspace.status !== "active") {
+        throw new ValidationError("Workspace is not active", {
+          field: "workspaceId",
+          status: workspace.status,
+        });
+      }
+      const taskId = input.taskId;
+      if (taskId !== undefined) {
+        const task = store.getTask(taskId);
+        if (task === undefined || task.workspaceId !== input.workspaceId) {
+          throw new ValidationError("Task is not in this workspace", { field: "taskId" });
+        }
+      }
+      const movingWorkspace = session.workspaceId !== input.workspaceId;
+      if (movingWorkspace && isShareActive(store.getAgentSessionShare(session.id))) {
+        throw new ValidationError("Unshare this session before moving it to another workspace", {
+          field: "sessionId",
+        });
+      }
+      const taskChanged = session.taskId !== taskId;
+      if (!movingWorkspace && !taskChanged) {
+        return {
+          sessionId: session.id,
+          workspaceId: input.workspaceId,
+          ...(taskId === undefined ? {} : { taskId }),
+        };
+      }
+      const now = clock();
+      const payload: Record<string, unknown> = {
+        workspaceId: input.workspaceId,
+        ...(taskId === undefined ? {} : { taskId }),
+        ...(movingWorkspace ? { previousWorkspaceId: session.workspaceId } : {}),
+        ...(taskChanged ? { previousTaskId: session.taskId ?? null } : {}),
+      };
+      store.transaction(() => {
+        store.attachAgentSession(session.id, { workspaceId: input.workspaceId, taskId: taskId ?? null });
+        record(ctx, input.workspaceId, "update", "agent_session", session.id, payload, now);
+      });
+      return {
+        sessionId: session.id,
+        workspaceId: input.workspaceId,
+        ...(taskId === undefined ? {} : { taskId }),
+      };
     },
 
     registerAgentSession(ctx: ActorContext, input: RegisterAgentSessionInput): AgentSession {

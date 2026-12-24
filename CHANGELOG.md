@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.38.0
+
+- Orientation now gives a joining recipient a concrete next step: when their own queues are empty, the suggested next action names a teammate's blocked or in-progress task instead of nothing, decision actions carry the decision's bounded rationale and evidence ids from the records already in view, and every suggested action carries a deterministic hint naming the tool to use. Artifact references in orientation are labelled `local-path`, `remote-url`, `other-scheme`, or `unparsed`, so a path that only exists on the originating machine is visibly not reachable from yours.
+- Workspaces stored beside a published backup are labelled at creation, listing, and inspection (`placement`, `agentReadable`, `invitable`): they remain local-only and are not readable by your agent or invitable yet, and an unreadable side database is reported as unknown rather than empty. `campfire doctor` reports that placement instead of a misleading not-found, and agent setup now reports `activation: configured_no_agent_read` until an agent read is actually observed.
+- Unsupported operations are distinct again: unknown methods return an `UnsupportedOperation` error instead of looking like validation or read-only failures, the Viewer health endpoint lists its read operations, and the Viewer inbox falls back to workspace attention only for genuinely unsupported operations. Telemetry endpoint comments and the CLI exit-code help now match the code (usage errors exit 2, other failures 1).
+- NOT OBSERVED: the two-person/two-computer continuation run including owner-offline continuation, production concurrency, an authenticated production read on the new paths, member removal (not implemented), and a real `/update` install. Homebrew and Nix stay on the published v1.37.0 archives until the v1.38.0 checksums exist.
+
 ## 1.37.0
 
 - Bare `campfire` now opens with the Campfire mark, a first-run welcome, and a short overview of your workspace, service, and recorded agents. The terminal console opens only with `campfire --classic` or `campfire --opentui`; `campfire start` is still how the local service starts.

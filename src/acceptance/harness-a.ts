@@ -78,7 +78,8 @@ export async function runHarnessA(hc: HarnessClient): Promise<HarnessAResult> {
     decisionId: decision.id,
   });
 
-  const task = await requireOk<Task>(hc, "create_task", {
+  const task = await requireOk<Task>(hc, "upsert_task", {
+    action: "create",
     workspaceId: BILLING_WORKSPACE_ID,
     title: "Prepare the migration split.",
     description: "Split migration 284 so the schema change and backfill run separately.",

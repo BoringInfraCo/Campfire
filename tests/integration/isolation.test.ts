@@ -107,7 +107,7 @@ describe("workspace isolation", () => {
 
     const projections = await Promise.all([
       call(a, "list_workspaces"),
-      call(a, "get_workspace", { workspaceId: FIXTURE.workspaces.billing }),
+      call(a, "list_records", { workspaceId: FIXTURE.workspaces.billing, kind: "task" }),
       call(a, "get_workspace_context", { workspaceId: FIXTURE.workspaces.billing }),
       call(a, "get_activity", { workspaceId: FIXTURE.workspaces.billing }),
     ]);
@@ -124,8 +124,10 @@ describe("workspace isolation", () => {
     const context = await call(b, "get_workspace_context", {
       workspaceId: FIXTURE.workspaces.unrelated,
     });
-    const workspace = await call(b, "get_workspace", {
+    const workspace = await call(b, "get_record", {
       workspaceId: FIXTURE.workspaces.unrelated,
+      kind: "task",
+      id: "task_unrelated_probe",
     });
     const activity = await call(b, "get_activity", {
       workspaceId: FIXTURE.workspaces.unrelated,
@@ -234,12 +236,12 @@ describe("append-only activity", () => {
     );
     // Decision was proposed, so it is absent from acceptedDecisions but visible
     // in the orientation projection's proposedDecisions (Sprint 003).
-    const workspaceView = await call(b, "get_workspace", {
+    const workspaceView = await call(b, "get_record", {
       workspaceId: FIXTURE.workspaces.billing,
+      kind: "decision",
+      id: decisionA.json.id,
     });
-    const decision = workspaceView.json.decisions.find(
-      (entry: { id: string }) => entry.id === decisionA.json.id,
-    );
+    const decision = workspaceView.json;
     expect(decision).toBeDefined();
     expect(decision.createdBy).toEqual({ actorId: FIXTURE.agents.codexSergio, actorType: "agent" });
     expect(survivingAccepted).toBeUndefined();
@@ -249,7 +251,7 @@ describe("append-only activity", () => {
       actorType: "agent",
     });
 
-    const findings = workspaceView.json.findings.map((entry: { id: string }) => entry.id);
+    const findings = context.json.findings.map((entry: { id: string }) => entry.id);
     expect(findings).toContain(findingA.json.id);
     expect(findings).toContain(findingB.json.id);
   });

@@ -228,6 +228,11 @@ export interface CampfireStore {
   findAgentSessionByExternalKey(externalKey: string): AgentSession | undefined;
   /** Updates the observed title and, when folderName is set, the basename only. */
   updateAgentSessionObservation(id: string, patch: { observedTitle: string; folderName?: string | null }): void;
+  /**
+   * Moves an observed session to another workspace and optional task without
+   * changing its id or runtime sequence. The matching runtime report follows.
+   */
+  attachAgentSession(id: string, patch: { workspaceId: string; taskId?: string | null }): void;
   endAgentSession(id: string, endedAt: string): void;
   listAgentSessions(workspaceId: string): AgentSession[];
   upsertAgentSessionRuntime(report: AgentSessionRuntimeReport): void;

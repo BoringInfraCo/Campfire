@@ -9,6 +9,29 @@ import { isAbsolute, relative } from "node:path";
 import { ValidationError } from "./errors.js";
 
 const PORTABLE_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const SCHEME_PREFIX = /^([A-Za-z][A-Za-z0-9+.-]*):/;
+const DRIVE_LETTER_PATH = /^[A-Za-z]:[\\/]/;
+
+/** How an artifact reference reads without fetching it. Presentation only. */
+export type ArtifactReferenceAccessibility = "local-path" | "remote-url" | "other-scheme" | "unparsed";
+
+/**
+ * Classify a stored reference the way readers experience it: http(s) is a
+ * remote URL, absolute/home/drive/slash-bearing paths stay local, any other
+ * scheme is opaque, and a bare token carries no usable location.
+ */
+export function artifactReferenceAccessibility(uriOrPath: string): ArtifactReferenceAccessibility {
+  const raw = uriOrPath.trim();
+  if (raw.length === 0) return "unparsed";
+  // A Windows drive letter is scheme-shaped (`C:`) but names a local path.
+  if (DRIVE_LETTER_PATH.test(raw)) return "local-path";
+  const scheme = SCHEME_PREFIX.exec(raw)?.[1]?.toLowerCase();
+  if (scheme === "http" || scheme === "https") return "remote-url";
+  if (scheme !== undefined) return "other-scheme";
+  if (raw.startsWith("/") || raw.startsWith("~/") || raw.startsWith("~\\")) return "local-path";
+  if (raw.includes("/")) return "local-path";
+  return "unparsed";
+}
 
 function isPortableUrl(value: string): boolean {
   if (!PORTABLE_SCHEME.test(value)) return false;

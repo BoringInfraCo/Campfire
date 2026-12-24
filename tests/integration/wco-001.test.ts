@@ -189,7 +189,7 @@ afterEach(async () => {
 describe("WCO-001 D1 — authorization", () => {
   it("states that needsAttention is ordering, not an access boundary, and that a writing teammate may take up another participant's task", () => {
     expect(SESSION_INSTRUCTIONS).toContain("needsAttention is attention ordering, not an access boundary");
-    expect(SESSION_INSTRUCTIONS).toContain("may take it up with update_task");
+    expect(SESSION_INSTRUCTIONS).toContain("may take it up with upsert_task action=update");
   });
 
   it("a writing teammate can take up a task assigned to another agent and the write is recorded", () => {
@@ -265,7 +265,7 @@ describe("WCO-001 D3 — source fidelity", () => {
   it("enumerates the closed vocabulary in the MCP input schemas", async () => {
     const client = await connect({ ctx: { actor: HUMAN_A } });
     const tools = (await client.listTools()).tools;
-    const cite = tools.find((tool) => tool.name === "cite_finding_evidence");
+    const cite = tools.find((tool) => tool.name === "manage_finding_evidence");
     const correct = tools.find((tool) => tool.name === "correct_finding");
     expect((cite?.inputSchema.properties?.relation as { enum?: string[] } | undefined)?.enum).toEqual([
       "supports",
@@ -273,7 +273,7 @@ describe("WCO-001 D3 — source fidelity", () => {
     ]);
     const evidenceItems = (correct?.inputSchema.properties?.evidence as { items?: { properties?: { relation?: { enum?: string[] } } } } | undefined)?.items;
     expect(evidenceItems?.properties?.relation?.enum).toEqual(["supports", "contradicts"]);
-    expect(cite?.description).toContain("supports or contradicts");
+    expect(cite?.description).toContain("supports/contradicts");
   });
 
   it("keeps the orientation projection identical to the shipped one for a cold teammate", () => {
@@ -290,18 +290,18 @@ describe("WCO-001 D3 — source fidelity", () => {
       },
     ]);
     expect(context.suggestedNextAction).toEqual({
-      kind: "none",
-      summary: "",
-      reason: "none",
+      kind: "task",
+      id: fixture.taskId,
+      summary: "Confirm the release archive matches the committed tag tree",
+      reason: "team_blocked_task",
       orientationHint: true,
+      contributionHint: `Use upsert_task for task ${fixture.taskId}`,
     });
     expect(context.alignment.unresolvedBlockedTaskIds).toEqual([fixture.taskId]);
   });
 
-  it("names the ordering semantics in the get_workspace_context description", async () => {
-    const client = await connect({ ctx: { actor: HUMAN_A } });
-    const tool = (await client.listTools()).tools.find((entry) => entry.name === "get_workspace_context");
-    expect(tool?.description).toContain("attention ordering, not an access boundary");
+  it("names the ordering semantics in the session instructions (moved out of the <=250-char description)", async () => {
+    expect(SESSION_INSTRUCTIONS).toContain("attention ordering, not an access boundary");
   });
 });
 
@@ -380,65 +380,41 @@ describe("WCO-001 D5 — interface safety", () => {
       "list_agent_sessions",
       "get_agent_session_watch",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
       "get_action_proposal",
       // Workspace conversation: the Viewer reads messages; it still refuses every write.
       "list_messages",
     ]);
   });
 
-  it("keeps every WCO-001 MCP tool and adds only the NAV-002 reads", async () => {
+  it("advertises exactly the collapsed 24-tool tree", async () => {
     const client = await connect({ ctx: { actor: HUMAN_A } });
     const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
-    // These names plus the two CAP-001 local catalog tools. They are not
-    // workspace reads and they do not change the Viewer allowlist above.
     expect(names).toEqual(
       [
         "accept_decision",
         "add_artifact",
         "add_decision",
         "add_finding",
-        "cite_decision_basis",
-        "cite_finding_evidence",
         "correct_finding",
-        "create_goal",
-        "create_task",
-        "create_workspace",
-        "discover_capabilities",
-        "get_action_proposal",
         "get_activity",
-        "get_artifact",
-        "get_read_recipe",
-        "get_record_history",
-        "get_decision",
         "get_memory_health",
-        "get_finding",
-        "get_task",
-        "get_workspace",
+        "get_record",
         "get_workspace_attention",
         "get_workspace_changes",
         "get_workspace_context",
-        "invite_workspace",
-        "join_workspace",
-        "list_action_proposals",
-        "list_action_receipts",
-        "list_artifacts",
-        "list_decisions",
-        "list_findings",
-        "list_tasks",
-        "list_workspace_participants",
+        "list_records",
         "list_workspaces",
-        "preflight",
-        "propose_action",
+        "manage_decision_basis",
+        "manage_finding_evidence",
+        "manage_workspace",
         "recall_workspace",
-        "record_action_outcome",
+        "record_action",
         "register_agent_session",
-        "remove_decision_basis",
-        "remove_finding_evidence",
-        "reserve_action_execution",
         "retire_decision",
-        "update_goal",
-        "update_task",
-        "update_workspace",
+        "upsert_goal",
+        "upsert_task",
         "whoami",
         "withdraw_finding",
       ].sort(),
@@ -468,16 +444,18 @@ describe("WCO-001 D6 — compatibility", () => {
     });
     expect(artifact.isError).toBe(false);
 
-    const citation = await call(agentA, "cite_finding_evidence", {
+    const citation = await call(agentA, "manage_finding_evidence", {
+      action: "cite",
       findingId: finding.json.id,
       artifactId: artifact.json.id,
       relation: "supports",
     });
     expect(citation.isError).toBe(false);
 
-    const read = await call(agentA, "get_finding", {
+    const read = await call(agentA, "get_record", {
       workspaceId: fixture.workspaceId,
-      findingId: finding.json.id,
+      kind: "finding",
+      id: finding.json.id,
     });
     expect(read.json.evidence).toEqual([
       expect.objectContaining({ artifactId: artifact.json.id, relation: "supports" }),
@@ -497,7 +475,7 @@ describe("WCO-001 D6 — compatibility", () => {
 
   it("keeps the CLI command catalog unchanged for continuation commands", () => {
     const commands = [...CLI_COMMAND_NAMES];
-    expect(commands).toHaveLength(69); // FAC-001 (A2.11): +1 `attention`
+    expect(commands).toHaveLength(71); // github read path
     for (const command of ["status", "context", "catch-up", "tasks", "update-task", "cite-evidence", "inspect"]) {
       expect(commands).toContain(command);
     }

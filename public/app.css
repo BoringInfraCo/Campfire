@@ -838,7 +838,8 @@ header select:focus-visible {
 #stage[data-section="decisions"] .section-body[data-section-body="decisions"],
 #stage[data-section="sources"] .section-body[data-section-body="sources"],
 #stage[data-section="people"] .section-body[data-section-body="people"],
-#stage[data-section="changes"] .section-body[data-section-body="changes"] {
+#stage[data-section="changes"] .section-body[data-section-body="changes"],
+#stage[data-section="sessions"] .section-body[data-section-body="sessions"] {
   display: block;
 }
 
@@ -1080,6 +1081,19 @@ header select {
 }
 
 #whoami { max-width: 26ch; font-size: 12px; }
+.presence-chip {
+  max-width: 36ch;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--fg);
+  font: 11px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.watch-activity { margin: 12px 0 0; padding: 0; list-style: none; }
+.watch-activity li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #error {
   flex: 1 0 100%;
   padding: 8px 10px;
@@ -1214,6 +1228,7 @@ header select {
 #section-sources::before { content: "◫"; }
 #section-people::before { content: "○"; }
 #section-changes::before { content: "↶"; }
+#section-sessions::before { content: "◎"; }
 .section-btn:hover { background: var(--hover); }
 .section-btn[aria-pressed="true"] {
   background: var(--selected);
@@ -1248,6 +1263,8 @@ header select {
 }
 #stage[data-section="changes"] { grid-template-columns: minmax(0, 1fr); }
 #stage[data-section="changes"] #detail-pane { display: none; }
+#stage[data-section="sessions"] { grid-template-columns: minmax(0, 1fr); }
+#stage[data-section="sessions"] #detail-pane { display: none; }
 #list-pane,
 #detail-pane { min-width: 0; min-height: 0; }
 #list-pane { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--line); }
@@ -1300,7 +1317,8 @@ header select {
 #people-panel .panel-title,
 #decisions-panel .panel-title,
 #sources-panel .panel-title,
-#since-panel .panel-title {
+#since-panel .panel-title,
+#sessions-panel .panel-title {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1516,3 +1534,83 @@ header select {
   .source-fact { display: block; }
   .fact-label { display: block; margin-bottom: 3px; }
 }
+
+
+/* Sessions: compact observed/shared session list and inline attach form. */
+.session-list .session-item {
+  display: block;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.session-list .session-item:last-child { border-bottom: 0; }
+.session-row-head { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.session-row-main { flex: 1 1 auto; min-width: 0; }
+.session-title {
+  min-width: 0;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.session-meta {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+.session-item[data-state="failed"] .row-symbol { color: var(--err); }
+.session-item[data-state="running"] .row-symbol { color: var(--accent); }
+.session-item[data-state="idle"] .row-symbol,
+.session-item[data-state="exited"] .row-symbol,
+.session-item[data-state="unknown"] .row-symbol { color: var(--muted); }
+.session-attach-toggle {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
+  cursor: pointer;
+}
+.session-attach-toggle:hover { background: var(--hover); }
+.session-attach-toggle[aria-expanded="true"] { border-color: var(--accent); }
+.session-attach-form {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 2px 23px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+}
+.session-attach-form label {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
+}
+.session-attach-form select {
+  width: 100%;
+  max-width: 100%;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+}
+.session-attach-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.session-attach-form button {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
+  cursor: pointer;
+}
+.session-attach-form button[type="submit"] { border-color: var(--accent); font-weight: 600; }
+.session-attach-form button:disabled { opacity: 0.45; cursor: default; }
+.session-attach-error { margin: 0; color: var(--err); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.session-attach-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.session-notice { color: var(--fg); }

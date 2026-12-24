@@ -45,13 +45,13 @@ afterEach(async () => {
 });
 
 describe("FAC-001 MCP get_workspace_attention", () => {
-  it("is registered with title, read-only annotations, short description and no outputSchema", async () => {
+  it("is registered with read-only annotations, short description and no title or outputSchema", async () => {
     const { tools } = await client.listTools();
     const tool = tools.find((t) => t.name === "get_workspace_attention")!;
     expect(tool).toBeDefined();
     expect(MCP_TOOL_NAMES).toContain("get_workspace_attention");
-    expect(tool.title).toBe("Get workspace attention");
-    expect(tool.description!.length).toBeLessThanOrEqual(84);
+    expect(tool.title).toBeUndefined();
+    expect(tool.description!.length).toBeLessThanOrEqual(250);
     expect(tool.outputSchema).toBeUndefined();
     expect("outputSchema" in tool).toBe(false);
     expect(tool.annotations).toEqual({
@@ -65,7 +65,7 @@ describe("FAC-001 MCP get_workspace_attention", () => {
     expect((tool.inputSchema as { required?: string[] }).required).toEqual(["workspaceId"]);
   });
 
-  it("tools/list frame with the real tool stays within the 51,939 ceiling (F9/F11)", async () => {
+  it("tools/list frame with the real tool stays within the post-collapse budget (<=25 tools, <=24,576 bytes)", async () => {
     const frames: unknown[] = [];
     const server2 = createCampfireMcpServer({ service, identity: AGENT });
     const client2 = new Client({ name: "fac-001-frame", version: "0.0.0" });
@@ -81,9 +81,9 @@ describe("FAC-001 MCP get_workspace_attention", () => {
       const raw = frames.find((m: any) => m && "result" in m && Array.isArray(m.result?.tools)) as { result: { tools: Array<{ name: string; description: string }> } };
       const bytes = Buffer.byteLength(`${JSON.stringify(raw)}\n`, "utf8");
       const description = raw.result.tools.find((t) => t.name === "get_workspace_attention")!.description;
-      process.stdout.write(`fac-001 tools/list frame bytes ${bytes}, ceiling 51939, headroom ${51_939 - bytes}, attention description ${description.length} chars\n`);
-      expect(bytes).toBeLessThanOrEqual(51_939);
-      expect(description.length).toBeLessThanOrEqual(84);
+      process.stdout.write(`fac-001 tools/list frame bytes ${bytes}, ceiling 24576, headroom ${24_576 - bytes}, attention description ${description.length} chars\n`);
+      expect(bytes).toBeLessThanOrEqual(24_576);
+      expect(description.length).toBeLessThanOrEqual(250);
     } finally {
       await client2.close();
       await server2.close();
@@ -110,7 +110,7 @@ describe("FAC-001 MCP get_workspace_attention", () => {
   it("inputSchema agrees with the dispatch parser: types, bounds, and the required set", async () => {
     const { tools } = await client.listTools();
     const schema = tools.find((t) => t.name === "get_workspace_attention")!.inputSchema as {
-      properties: Record<string, { type: string; minimum?: number; exclusiveMinimum?: number; description?: unknown }>;
+      properties: Record<string, { type: string; minimum?: number; exclusiveMinimum?: number; description?: unknown; maximum?: number }>;
       required?: string[];
       additionalProperties?: unknown;
     };
@@ -119,21 +119,26 @@ describe("FAC-001 MCP get_workspace_attention", () => {
     expect(schema.properties.since!.type).toBe("string");
     expect(schema.properties.limit!.type).toBe("integer");
     expect(schema.properties.limit!.exclusiveMinimum ?? schema.properties.limit!.minimum).toBeDefined();
+    // No maximum in schema: the service owns the typed >100 error so the
+    // FAC-001 F10 parity shape (ValidationError across CLI/MCP/service) holds.
+    expect(schema.properties.limit!.maximum).toBeGreaterThan(100);
     for (const p of Object.values(schema.properties)) expect(p.description).toBeUndefined(); // F9: no .describe() bytes
     // dispatch accepts exactly these four keys and forwards them unchanged (see fac-001-dispatch)
     const ok = (await client.callTool({ name: "get_workspace_attention", arguments: { workspaceId: BILLING, limit: 5 } })) as { isError?: boolean };
     expect(ok.isError).not.toBe(true);
   });
 
-  it("limit 101 passes the schema and is rejected by the service as ValidationError field limit (rejected, not clamped)", async () => {
+  it("limit 101 reaches the service and returns the typed ValidationError (F10 parity, rejected not clamped)", async () => {
     const r = (await client.callTool({ name: "get_workspace_attention", arguments: { workspaceId: BILLING, limit: 101 } })) as {
       isError?: boolean;
       content: Array<{ text: string }>;
     };
     expect(r.isError).toBe(true);
-    const body = JSON.parse(r.content[0]!.text) as { error: string; details: { field?: string } };
-    expect(body.error).toBe("ValidationError");
-    expect(body.details.field).toBe("limit");
+    expect(JSON.parse(r.content[0]!.text)).toMatchObject({
+      error: "ValidationError",
+      message: "Attention limit must be an integer from 1 to 100",
+    });
+    expect(r.content[0]!.text).not.toMatch(/32602/);
   });
 
   it("limit 0 and limit 1.5 are refused at the MCP schema boundary (no service call, no result)", async () => {

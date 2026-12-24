@@ -901,7 +901,7 @@ function verifyScenario(
   const quietAccepted = decisionItem(quietAna, SCENARIO.decisions.quietAccepted);
   assertEqual(quietAccepted.needsReview, undefined, "quiet accepted decision needsReview");
 
-  // --- Workspace 3: truncated tasks, no cue, suggestedNextAction none -------
+  // --- Workspace 3: truncated tasks, no cue, oldest in-progress suggested ---
   const truncTasksAna = service.getWorkspaceContext(anaCtx, SCENARIO.workspaces.truncTasks);
   const truncTasksBen = service.getWorkspaceContext(benCtx, SCENARIO.workspaces.truncTasks);
   assertEqual(truncTasksAna.slices.tasks.total, 22, "trunc-tasks task total");
@@ -915,7 +915,9 @@ function verifyScenario(
   assertEqual(attentionSummary(truncTasksAna.needsAttention), [], "trunc-tasks ana needsAttention");
   assertEqual(attentionSummary(truncTasksBen.needsYou), [], "trunc-tasks ben needsYou");
   assertEqual(attentionSummary(truncTasksBen.needsAttention), [], "trunc-tasks ben needsAttention");
-  assertEqual(truncTasksAna.suggestedNextAction.kind, "none", "trunc-tasks next action kind");
+  assertEqual(truncTasksAna.suggestedNextAction.kind, "task", "trunc-tasks next action kind");
+  assertEqual(truncTasksAna.suggestedNextAction.id, TRUNC_INPROGRESS_IDS[0], "trunc-tasks next action id");
+  assertEqual(truncTasksAna.suggestedNextAction.reason, "team_in_progress_task", "trunc-tasks next action reason");
 
   // --- Workspace 4: truncated decisions, review row inside the page ---------
   const truncDecisionsAna = service.getWorkspaceContext(anaCtx, SCENARIO.workspaces.truncDecisions);

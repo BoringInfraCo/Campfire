@@ -98,6 +98,8 @@ const VIEWER_READ_METHODS = [
   "list_agent_sessions",
   "get_agent_session_watch",
   "get_workspace_attention",
+  "list_needs_you",
+  "list_workspace_presence",
   "get_action_proposal",
   // Workspace conversation. Reads only; the Viewer still refuses every write,
   // including add_message. Mirrors src/viewer/server.ts.
@@ -149,6 +151,15 @@ export function isViewerReadMethod(value: string): value is ViewerReadMethod {
   return VIEWER_READ_SET.has(value);
 }
 
+/** Known core writes stay read-only in the Viewer; methods the core does not know are unsupported. */
+function viewerGateFailure(method: string): Response | undefined {
+  if (isViewerReadMethod(method)) return undefined;
+  if (method.length > 0 && !isCampfireHttpMethod(method)) {
+    return fail(400, "UnsupportedOperation", `Unknown method: ${method}`);
+  }
+  return fail(403, "Unauthorized", "Viewer is read-only");
+}
+
 export interface AssetsFetch {
   (request: Request): Promise<Response>;
 }
@@ -158,6 +169,8 @@ function statusFor(code: CampfireErrorCode, unauthenticated: boolean): number {
     return 401;
   }
   switch (code) {
+    case "UnsupportedOperation":
+      return 400;
     case "RateLimited":
       return 429;
     case "Unauthorized":
@@ -844,7 +857,7 @@ async function handleSyncCall(service: CampfireService, request: Request): Promi
   }
   const method = body.method.trim();
   if (!isCampfireHttpMethod(method)) {
-    return fail(400, "ValidationError", `Unknown method: ${method}`);
+    return fail(400, "UnsupportedOperation", `Unknown method: ${method}`);
   }
   if (body.params !== undefined && !isRecord(body.params)) {
     return fail(400, "ValidationError", "params must be an object");
@@ -886,7 +899,7 @@ async function handleAsyncCall(
   }
   const method = body.method.trim();
   if (!isCampfireHttpMethod(method)) {
-    return fail(400, "ValidationError", `Unknown method: ${method}`);
+    return fail(400, "UnsupportedOperation", `Unknown method: ${method}`);
   }
   if (body.params !== undefined && !isRecord(body.params)) {
     return fail(400, "ValidationError", "params must be an object");
@@ -928,9 +941,8 @@ async function handleSyncViewerPost(service: CampfireService, request: Request):
     return fail(400, "ValidationError", "method is required");
   }
   const method = body.method.trim();
-  if (!isViewerReadMethod(method)) {
-    return fail(403, "Unauthorized", "Viewer is read-only");
-  }
+  const gateFailure = viewerGateFailure(method);
+  if (gateFailure !== undefined) return gateFailure;
   if (body.params !== undefined && !isRecord(body.params)) {
     return fail(400, "ValidationError", "params must be an object");
   }
@@ -960,9 +972,8 @@ async function handleAsyncViewerPost(service: AsyncCampfireService, request: Req
     return fail(400, "ValidationError", "method is required");
   }
   const method = body.method.trim();
-  if (!isViewerReadMethod(method)) {
-    return fail(403, "Unauthorized", "Viewer is read-only");
-  }
+  const gateFailure = viewerGateFailure(method);
+  if (gateFailure !== undefined) return gateFailure;
   if (body.params !== undefined && !isRecord(body.params)) {
     return fail(400, "ValidationError", "params must be an object");
   }
@@ -991,9 +1002,8 @@ async function handleSyncViewerGet(
   url: URL,
 ): Promise<Response> {
   const method = url.pathname.slice("/api/".length).trim();
-  if (method.length === 0 || !isViewerReadMethod(method)) {
-    return fail(403, "Unauthorized", "Viewer is read-only");
-  }
+  const gateFailure = viewerGateFailure(method);
+  if (gateFailure !== undefined) return gateFailure;
   const resolved = resolveSyncActor(service, bearerToken(request), method);
   if (resolved instanceof Response) return resolved;
   const params = queryParams(url);
@@ -1018,9 +1028,8 @@ async function handleAsyncViewerGet(
   options: D1WorkerHandlerOptions,
 ): Promise<Response> {
   const method = url.pathname.slice("/api/".length).trim();
-  if (method.length === 0 || !isViewerReadMethod(method)) {
-    return fail(403, "Unauthorized", "Viewer is read-only");
-  }
+  const gateFailure = viewerGateFailure(method);
+  if (gateFailure !== undefined) return gateFailure;
   const resolved = await resolveAsyncActor(service, bearerToken(request));
   if (resolved instanceof Response) return resolved;
   const params = queryParams(url);

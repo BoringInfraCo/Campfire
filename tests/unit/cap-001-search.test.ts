@@ -306,7 +306,7 @@ describe("parity", () => {
     });
     expect(bridge?.surfaces.mcp).toEqual({ unavailable: "operator CLI only; not an agent MCP tool" });
     expect(capabilities?.surfaces.mcp).toEqual({
-      unavailable: "CLI manifest only; MCP provides tools/list and discover_capabilities",
+      unavailable: "CLI manifest only; MCP provides tools/list only; catalog search is CLI-only",
     });
   });
 
@@ -350,12 +350,10 @@ describe("parity", () => {
       );
       assertCorpusParity({ cliCommands: discoverableOn, mcpTools: onNames, playbookEnabled: true });
       expect(CAPABILITY_OMISSIONS.some((entry) => entry.surface === "cli" && entry.name === "recall")).toBe(true);
-      expect(CAPABILITY_OMISSIONS.some((entry) => entry.surface === "mcp" && entry.name === "discover_capabilities")).toBe(
-        true,
-      );
-      expect(
-        CAPABILITY_OMISSIONS.find((entry) => entry.name === "get_read_recipe")?.reason,
-      ).toBe("Local catalog projection, not a workspace operation.");
+      // The catalog meta-tools left the MCP surface in the collapse; they are
+      // no longer advertised MCP tools, so they need no omission row either.
+      expect(CAPABILITY_OMISSIONS.some((entry) => entry.name === "discover_capabilities")).toBe(false);
+      expect(CAPABILITY_OMISSIONS.some((entry) => entry.name === "get_read_recipe")).toBe(false);
       expect(CAPABILITY_OMISSIONS.find((entry) => entry.name === "recall")?.reason).toContain("not a grant");
       expect(capabilityOmissions({ playbookEnabled: true }).some((entry) => entry.name === "playbook")).toBe(false);
       expect(capabilityOmissions({ playbookEnabled: true }).some((entry) => entry.name === "get_playbook")).toBe(false);
@@ -434,15 +432,13 @@ describe("CLI and MCP adapters", () => {
     ]);
   });
 
-  it("returns the same search and recipe JSON from CLI and MCP", async () => {
+  it("returns the same search and recipe JSON from the CLI entry and the catalog functions (no MCP meta-tools)", async () => {
     const dbDir = mkdtempSync(join(tmpdir(), "cap-001-nodb-"));
     process.env.CAMPFIRE_DB = join(dbDir, "missing.db");
     expect(await runCliEntry(["capabilities", "--search", "blocked work", "--output", "json"])).toBe(0);
     const cliSearch = JSON.parse(logs.at(-1) ?? "") as CapabilitySearch;
     expect(cliSearch).toEqual(searchCapabilities("blocked work", undefined));
-    const mcpSearch = await callTool("discover_capabilities", { query: "blocked work" });
-    expect(mcpSearch.isError).toBe(false);
-    expect(mcpSearch.json).toEqual(cliSearch);
+    await expect(callTool("discover_capabilities", { query: "blocked work" })).rejects.toThrow(/MCP error|32602|not found|Unknown tool/i);
 
     logs = [];
     expect(
@@ -450,8 +446,7 @@ describe("CLI and MCP adapters", () => {
     ).toBe(0);
     const cliRecipe = JSON.parse(logs.at(-1) ?? "");
     expect(cliRecipe).toEqual(JSON.parse(JSON.stringify(getReadRecipe("review-decision-basis"))));
-    const mcpRecipe = await callTool("get_read_recipe", { id: "review-decision-basis" });
-    expect(mcpRecipe.json).toEqual(cliRecipe);
+    await expect(callTool("get_read_recipe", { id: "review-decision-basis" })).rejects.toThrow(/MCP error|32602|not found|Unknown tool/i);
 
     logs = [];
     await runCli(["capabilities", "--search", "blocked work", "--output", "human"]);
@@ -493,25 +488,18 @@ describe("CLI and MCP adapters", () => {
       details: { field: "limit" },
     });
 
-    const mcpLimit = await callTool("discover_capabilities", { query: "workspace", limit: 1.5 });
-    expect(mcpLimit.isError).toBe(true);
-    expect(mcpLimit.json).toMatchObject({
-      error: "ValidationError",
-      message: CAPABILITY_LIMIT_ERROR,
-      details: { field: "limit" },
-    });
-    const mcpZero = await callTool("discover_capabilities", { query: "workspace", limit: 0 });
-    expect(mcpZero.json.details.field).toBe("limit");
-    const mcpEleven = await callTool("discover_capabilities", { query: "workspace", limit: 11 });
-    expect(mcpEleven.json.details.field).toBe("limit");
-    const mcpEmpty = await callTool("discover_capabilities", { query: "", limit: 11 });
-    expect(mcpEmpty.json.details.field).toBe("query");
-    const mcpRecipe = await callTool("get_read_recipe", { id: "no-such-recipe" });
-    expect(mcpRecipe.json).toMatchObject({
-      error: "ValidationError",
-      message: CAPABILITY_RECIPE_ERROR,
-      details: { field: "id" },
-    });
+    // The MCP meta-tools no longer exist; the catalog functions keep the same
+    // typed validation errors the CLI adapters above already asserted.
+    expect(() => searchCapabilities("workspace", 1.5)).toThrowError(
+      expect.objectContaining({ code: "ValidationError", message: CAPABILITY_LIMIT_ERROR }),
+    );
+    expect(() => searchCapabilities("workspace", 0)).toThrowError(expect.objectContaining({ code: "ValidationError" }));
+    expect(() => searchCapabilities("workspace", 11)).toThrowError(expect.objectContaining({ code: "ValidationError" }));
+    expect(() => searchCapabilities("", 11)).toThrowError(expect.objectContaining({ code: "ValidationError" }));
+    expect(() => getReadRecipe("no-such-recipe")).toThrowError(
+      expect.objectContaining({ code: "ValidationError", message: CAPABILITY_RECIPE_ERROR }),
+    );
+    await expect(callTool("discover_capabilities", { query: "workspace" })).rejects.toThrow(/MCP error|32602|not found|Unknown tool/i);
   });
 });
 

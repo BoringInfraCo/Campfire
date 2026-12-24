@@ -102,7 +102,8 @@ describe("living workspace multi-session continuation", () => {
   it("creates a workspace through the product and continues it from a second isolated client", async () => {
     const a = await connectIdentity(AGENT_A);
 
-    const created = await call(a, "create_workspace", {
+    const created = await call(a, "manage_workspace", {
+      action: "create",
       teamId: FIXTURE.teamId,
       name: WORKSPACE_NAME,
     });
@@ -119,7 +120,8 @@ describe("living workspace multi-session continuation", () => {
     });
     expect(sessionA.isError).toBe(false);
 
-    const goal = await call(a, "create_goal", {
+    const goal = await call(a, "upsert_goal", {
+      action: "create",
       workspaceId,
       title: "Keep the living workspace useful across sessions",
     });
@@ -141,7 +143,8 @@ describe("living workspace multi-session continuation", () => {
     expect(accepted.isError).toBe(false);
     expect(accepted.json.status).toBe("accepted");
 
-    const task = await call(a, "create_task", {
+    const task = await call(a, "upsert_task", {
+      action: "create",
       workspaceId,
       title: "Resume work in a second session",
     });
@@ -155,7 +158,8 @@ describe("living workspace multi-session continuation", () => {
     });
     expect(artifact.isError).toBe(false);
 
-    const invited = await call(a, "invite_workspace", {
+    const invited = await call(a, "manage_workspace", {
+      action: "invite",
       workspaceId,
       actorId: FIXTURE.agents.opencodeAlice,
       actorType: "agent",
@@ -166,7 +170,7 @@ describe("living workspace multi-session continuation", () => {
     await disconnectAll();
 
     const b = await connectIdentity(AGENT_B);
-    const joined = await call(b, "join_workspace", { workspaceId });
+    const joined = await call(b, "manage_workspace", { action: "join", workspaceId });
     expect(joined.isError).toBe(false);
 
     const sessionB = await call(b, "register_agent_session", {
@@ -219,21 +223,24 @@ describe("living workspace multi-session continuation", () => {
     const firstIds = new Set(firstPage.items.map((item: Contribution) => item.id));
     expect(secondPage.items.every((item) => !firstIds.has(item.id))).toBe(true);
 
-    const completed = await call(b, "update_workspace", {
+    const completed = await call(b, "manage_workspace", {
+      action: "update",
       workspaceId,
       status: "completed",
     });
     expect(completed.isError).toBe(false);
     expect(completed.json.status).toBe("completed");
 
-    const archived = await call(b, "update_workspace", {
+    const archived = await call(b, "manage_workspace", {
+      action: "update",
       workspaceId,
       status: "archived",
     });
     expect(archived.isError).toBe(false);
     expect(archived.json.status).toBe("archived");
 
-    const invalid = await call(b, "update_workspace", {
+    const invalid = await call(b, "manage_workspace", {
+      action: "update",
       workspaceId,
       status: "active",
     });

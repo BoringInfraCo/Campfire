@@ -378,6 +378,8 @@ describe("viewer 003 read-only boundary", () => {
       "list_agent_sessions",
       "get_agent_session_watch",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
       "get_action_proposal",
       // Workspace conversation: the Viewer reads messages; it still refuses every write.
       "list_messages",

@@ -22,8 +22,9 @@ import {
   type DashboardState,
 } from "../../src/cli/dashboard.js";
 import type { ContextSlice } from "../../src/domain/context-policy.js";
-import type { ActorRef, Artifact, Decision, Task } from "../../src/domain/types.js";
-import type { AttentionCoverage, AttentionItem, WorkspaceContext } from "../../src/service/service.js";
+import type { ActorRef, Decision, Task } from "../../src/domain/types.js";
+import { artifactReferenceAccessibility } from "../../src/domain/artifacts.js";
+import type { AttentionCoverage, AttentionItem, OrientationArtifact, WorkspaceContext } from "../../src/service/service.js";
 
 const FOOTER_LEFT = "j/k move    h history    ? help";
 const FOOTER_RIGHT = "tab section    enter open    q quit";
@@ -69,13 +70,14 @@ function decision(id: string, status: Decision["status"], summary: string): Deci
   };
 }
 
-function artifact(id: string, uriOrPath: string): Artifact {
+function artifact(id: string, uriOrPath: string): OrientationArtifact {
   return {
     id,
     workspaceId: "ws_nav",
     type: "document",
     title: `Reference ${id}`,
     uriOrPath,
+    accessibility: artifactReferenceAccessibility(uriOrPath),
     createdBy: actor("hum_ana"),
     createdAt: "2026-10-16T00:00:00.000Z",
   };

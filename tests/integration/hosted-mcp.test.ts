@@ -93,11 +93,11 @@ describe("hosted MCP readiness", () => {
       });
       expect(session.isError).toBe(false);
 
-      const ready = await call(client, "preflight", {
+      const ready = await call(client, "whoami", {
         workspaceId: FIXTURE.workspaces.billing,
       });
       expect(ready.isError).toBe(false);
-      expect(ready.json).toMatchObject({
+      expect(ready.json.preflight).toMatchObject({
         ready: true,
         workspaceId: FIXTURE.workspaces.billing,
         actor: { actorId: agentId, actorType: "agent" },
@@ -124,7 +124,7 @@ describe("hosted MCP readiness", () => {
       remote: { url: "https://campfire.invalid", token },
     });
 
-    const result = await call(client, "preflight", { workspaceId: FIXTURE.workspaces.billing });
+    const result = await call(client, "whoami", { workspaceId: FIXTURE.workspaces.billing });
 
     expect(result.isError).toBe(true);
     expect(result.json).toMatchObject({

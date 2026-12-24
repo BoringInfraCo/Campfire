@@ -79,6 +79,8 @@ function statusFor(code: CampfireErrorCode, unauthenticated: boolean): number {
     return 401;
   }
   switch (code) {
+    case "UnsupportedOperation":
+      return 400;
     case "RateLimited":
       return 429;
     case "Unauthorized":
@@ -459,7 +461,7 @@ export async function startCampfireHttpServer(options: HttpServerOptions): Promi
     }
     const method = parsed.method.trim();
     if (!isCampfireHttpMethod(method)) {
-      fail(res, 400, "ValidationError", `Unknown method: ${method}`, { method });
+      fail(res, 400, "UnsupportedOperation", `Unknown method: ${method}`, { method }, { method });
       return;
     }
     if (parsed.params !== undefined && !isRecord(parsed.params)) {

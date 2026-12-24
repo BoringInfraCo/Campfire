@@ -33,16 +33,18 @@ import { createD1Store, migrateD1 } from "../../src/worker/d1-store.js";
 import { sqliteD1 } from "../helpers/sqlite-d1.js";
 
 /**
- * Documented sync-only divergence (Slice 4 finding): these two methods
+ * Documented sync-only divergence (Slice 4 finding): these three methods
  * exist on `CampfireService` and the sync twin only. They depend on the
  * local on-disk profile (`deviceProfile`, remote-mode rejection) and
  * the local operator credential file (`rememberDeviceAgent`), neither
  * of which exists in the Worker/D1 runtime, and `AsyncCampfireService`
- * deliberately omits them. Encoded explicitly — and asserted below to
- * be exactly the sync-minus-async interface diff — so the divergence
- * is loud if either side changes, not a silent exemption.
+ * deliberately omits them. All three gate on
+ * `assertLocalDeviceProfile(readDeviceProfile())` as their first step.
+ * Encoded explicitly — and asserted below to be exactly the
+ * sync-minus-async interface diff — so the divergence is loud if either
+ * side changes, not a silent exemption.
  */
-const SYNC_ONLY_METHODS = ["ensureDeviceWorkspace", "observeDeviceSession"] as const;
+const SYNC_ONLY_METHODS = ["ensureDeviceWorkspace", "observeDeviceSession", "attachDeviceSession"] as const;
 
 const NOW = "2026-01-01T00:00:00.000Z";
 
@@ -184,7 +186,7 @@ describe("twin service parity (Slice 4)", () => {
     const asyncOnly = ASYNC_INTERFACE_METHODS.filter((name) => !SYNC_INTERFACE_METHODS.includes(name));
     expect(syncOnly).toEqual([...SYNC_ONLY_METHODS].sort());
     expect(asyncOnly).toEqual([]);
-    expect(SYNC_ONLY_METHODS.length).toBe(2);
+    expect(SYNC_ONLY_METHODS.length).toBe(3);
   });
 
   it("action-proposal twins expose the same factory methods", () => {

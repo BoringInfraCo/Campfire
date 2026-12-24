@@ -115,6 +115,15 @@ export function diagnoseLocal(
   return report("local", checks);
 }
 
+/**
+ * The workspace is stored only beside the published backup, where no agent
+ * token is accepted. That is the first failed boundary, ahead of the
+ * profile-database checks that would otherwise report it missing.
+ */
+export function diagnoseBesideBackup(): DoctorReport {
+  return report("local", [pass("version"), pass("mode"), fail("placement", "keep_local_workspace")]);
+}
+
 export interface HostedDoctorCall {
   (method: string, params: Record<string, unknown>): Promise<unknown>;
 }

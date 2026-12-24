@@ -1,7 +1,9 @@
 /**
  * CMP-001 whole-handshake size gate: the tools/list JSON-RPC frame (stdio
- * shape, newline included) over the frozen fixture stays within the release
- * ceiling. Frozen baseline 25,336 bytes; ceiling 2.05x = 51,939.
+ * shape, newline included) over the frozen fixture stays within the
+ * post-collapse budget (audit 2026-12-18 section 2, founder decision
+ * 2026-12-19): at most 25 tools and at most 24,576 bytes. This replaces the
+ * former 51,939-byte ceiling (2.05x of the frozen 25,336-byte baseline).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -17,7 +19,7 @@ import { openInMemoryStore } from "../../src/store/sqlite-store.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const BASELINE_BYTES = 25_336;
-const CEILING_BYTES = 51_939; // floor(25,336 * 2.05)
+const CEILING_BYTES = 24_576; // post-collapse budget: <=25 tools, <=24,576 bytes
 const AGENT: ServerIdentity = {
   ctx: { actor: { actorId: FIXTURE.agents.codexSergio, actorType: "agent" } },
   harness: "codex",
@@ -57,7 +59,7 @@ afterEach(async () => {
 });
 
 describe("CMP-001 whole-handshake size", () => {
-  it("keeps the tools/list frame within 2.05x of the frozen baseline", async () => {
+  it("keeps the tools/list frame within the post-collapse budget (<=25 tools, <=24,576 bytes)", async () => {
     const list = await client.listTools();
     expect(list.nextCursor).toBeUndefined();
     const raw = frames.find((m: any) => m && "result" in m && Array.isArray(m.result?.tools));
@@ -66,11 +68,12 @@ describe("CMP-001 whole-handshake size", () => {
     const bytes = Buffer.byteLength(frame, "utf8");
     process.stdout.write(`cmp-001 tools/list frame bytes: ${bytes} (baseline ${BASELINE_BYTES}, ceiling ${CEILING_BYTES}, ratio ${(bytes / BASELINE_BYTES).toFixed(3)})\n`);
     expect(bytes).toBeLessThanOrEqual(CEILING_BYTES);
+    expect(list.tools.length).toBeLessThanOrEqual(25);
     // FAC-001 F9/F11: the real attention tool is inside the unchanged ceiling with no outputSchema.
     const attention = list.tools.find((t) => t.name === "get_workspace_attention");
     expect(attention).toBeDefined();
     expect(attention!.outputSchema).toBeUndefined();
-    expect(attention!.description!.length).toBeLessThanOrEqual(84);
+    expect(attention!.description!.length).toBeLessThanOrEqual(250);
     process.stdout.write(`fac-001 headroom: ${CEILING_BYTES - bytes} bytes\n`);
   });
 });

@@ -365,6 +365,8 @@ describe("Sprint 008 orientation projection (async parity)", () => {
       summary: "D1",
       reason: "proposed_decision_actionable",
       orientationHint: true,
+      basisDecisionId: p.actionable.id,
+      contributionHint: `Use accept_decision for decision ${p.actionable.id}`,
     });
     expect(context.provenanceSummary.some((line) => line.includes("Finding"))).toBe(true);
     expect(context.since).toBeUndefined();
@@ -504,6 +506,7 @@ describe("Sprint 008 attention edge cases (async parity)", () => {
       summary: "Oldest open",
       reason: "team_open_task",
       orientationHint: true,
+      contributionHint: `Use upsert_task for task ${oldest.id}`,
     });
   });
 
@@ -525,8 +528,57 @@ describe("Sprint 008 attention edge cases (async parity)", () => {
       summary: "Decide now",
       reason: "proposed_decision_actionable",
       orientationHint: true,
+      basisDecisionId: decision.id,
+      contributionHint: `Use accept_decision for decision ${decision.id}`,
     });
     expect(context.suggestedNextAction.id).not.toBe(fallback.id);
+  });
+
+  it("suggests team_blocked_task then team_in_progress_task ahead of the open fallback (async parity)", async () => {
+    const { service, human } = await setup();
+    const ctx = { actor: { actorId: human.id, actorType: "human" as const } };
+    const other = await service.createHuman(ctx, { teamId: "team_1", displayName: "Grace" });
+    const otherActor = { actorId: other.human.id, actorType: "human" as const };
+
+    const blockedWs = await service.createWorkspace(ctx, { teamId: "team_1", name: "AsyncTeamBlocked" });
+    await service.inviteToWorkspace(ctx, { workspaceId: blockedWs.id, actor: otherActor, role: "member" });
+    await service.joinWorkspace({ actor: otherActor }, { workspaceId: blockedWs.id });
+    const blocked = await service.createTask(ctx, {
+      workspaceId: blockedWs.id,
+      title: "Blocked for Grace",
+      assignee: otherActor,
+    });
+    await service.updateTask(ctx, { taskId: blocked.id, status: "blocked" });
+    await service.createTask(ctx, { workspaceId: blockedWs.id, title: "Open fallback" });
+    const blockedContext = await service.getWorkspaceContext(ctx, blockedWs.id);
+    expect(blockedContext.suggestedNextAction).toEqual({
+      kind: "task",
+      id: blocked.id,
+      summary: "Blocked for Grace",
+      reason: "team_blocked_task",
+      orientationHint: true,
+      contributionHint: `Use upsert_task for task ${blocked.id}`,
+    });
+
+    const runningWs = await service.createWorkspace(ctx, { teamId: "team_1", name: "AsyncInProgress" });
+    await service.inviteToWorkspace(ctx, { workspaceId: runningWs.id, actor: otherActor, role: "member" });
+    await service.joinWorkspace({ actor: otherActor }, { workspaceId: runningWs.id });
+    await service.createTask(ctx, { workspaceId: runningWs.id, title: "Open first" });
+    const running = await service.createTask(ctx, {
+      workspaceId: runningWs.id,
+      title: "Running for Grace",
+      assignee: otherActor,
+    });
+    await service.updateTask(ctx, { taskId: running.id, status: "in_progress" });
+    const runningContext = await service.getWorkspaceContext(ctx, runningWs.id);
+    expect(runningContext.suggestedNextAction).toMatchObject({
+      kind: "task",
+      id: running.id,
+      summary: "Running for Grace",
+      reason: "team_in_progress_task",
+      orientationHint: true,
+      contributionHint: `Use upsert_task for task ${running.id}`,
+    });
   });
 });
 

@@ -52,6 +52,8 @@ const READS = [
   "list_agent_sessions",
   "get_agent_session_watch",
   "get_workspace_attention",
+  "list_needs_you",
+  "list_workspace_presence",
   "get_action_proposal",
   // Workspace conversation: the Viewer reads messages; it still refuses every write.
   "list_messages",
@@ -180,7 +182,7 @@ afterAll(async () => {
 describe("NAV-003 viewer read boundary", () => {
   it("allowlists the NAV-003 reads plus the FAC-001 attention reads", () => {
     expect([...VIEWER_READ_METHODS]).toEqual([...READS]);
-    expect(VIEWER_READ_METHODS).toHaveLength(17);
+    expect(VIEWER_READ_METHODS).toHaveLength(19);
     const handler = readFileSync(new URL("../../src/worker/handler.ts", import.meta.url), "utf8");
     const match = /const VIEWER_READ_METHODS = \[([\s\S]*?)\] as const/.exec(handler);
     expect(match).not.toBeNull();
@@ -224,7 +226,7 @@ describe("NAV-003 viewer read boundary", () => {
     expect(anaCalls).toBe(before + 1);
   });
 
-  it("rejects a write and an unknown method before options.call", async () => {
+  it("rejects a known write as read-only and an unknown method as UnsupportedOperation, before options.call", async () => {
     const calls: string[] = [];
     const viewer = await startCampfireViewer({
       port: 0,
@@ -235,7 +237,7 @@ describe("NAV-003 viewer read boundary", () => {
       },
     });
     try {
-      for (const method of ["add_finding", "create_task", "not_a_campfire_method"]) {
+      for (const method of ["add_finding", "create_task"]) {
         const response = await fetch(`${viewer.url}/api/call`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -246,7 +248,33 @@ describe("NAV-003 viewer read boundary", () => {
         expect(JSON.parse(text)).toEqual({ ok: false, error: "Unauthorized", message: "Viewer is read-only" });
         assertNoLeak(text);
       }
+      const unknownResponse = await fetch(`${viewer.url}/api/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ method: "not_a_campfire_method", params: {} }),
+      });
+      const unknownText = await unknownResponse.text();
+      expect(unknownResponse.status).toBe(400);
+      expect(JSON.parse(unknownText)).toEqual({
+        ok: false,
+        error: "UnsupportedOperation",
+        message: "Unknown method: not_a_campfire_method",
+      });
+      assertNoLeak(unknownText);
       expect(calls).toEqual([]);
+    } finally {
+      await viewer.close();
+    }
+  });
+
+  it("advertises Viewer read operations on /health", async () => {
+    const viewer = await startCampfireViewer({ port: 0, host: "127.0.0.1", call: async () => ({}) });
+    try {
+      const response = await fetch(`${viewer.url}/health`, { headers: { host: `127.0.0.1:${viewer.port}` } });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { version: string; operations: string[] };
+      expect(body.version).toBeTruthy();
+      expect(body.operations).toEqual([...VIEWER_READ_METHODS]);
     } finally {
       await viewer.close();
     }
@@ -519,6 +547,14 @@ describe("NAV-003 viewer read boundary", () => {
           result = { actor: { actorId: "hum_nav001_ana", actorType: "human" }, name: "Ana" };
         } else if (body.method === "list_workspaces") {
           result = [{ id: "ws_nav001_lab", name: "lab" }];
+        } else if (body.method === "list_agent_sessions") {
+          result = {
+            workspaceId: "ws_nav001_lab",
+            serverTime: "2026-10-17T12:00:00.000Z",
+            sessions: [],
+            returned: 0,
+            truncated: false,
+          };
         } else if (body.method === "get_workspace_context") {
           result = {
             participants: [],
@@ -530,6 +566,10 @@ describe("NAV-003 viewer read boundary", () => {
           };
         } else if (body.method === "get_activity") {
           result = { items: [], total: 0, truncated: false };
+        } else if (body.method === "list_needs_you") {
+          result = { items: [], nextCursor: null, truncated: false, workspacesRead: 1 };
+        } else if (body.method === "list_workspace_presence") {
+          result = { workspaceId: "ws_nav001_lab", people: [] };
         }
         return { json: async () => ({ ok: true, result }) };
       },
@@ -548,9 +588,19 @@ describe("NAV-003 viewer read boundary", () => {
     await vm.runInContext("boot()", sandbox);
 
     const methodsOf = (rows: Array<{ method: string }>) => rows.map((row) => row.method);
-    expect(methodsOf(calls)).toEqual(["whoami", "list_workspaces", "get_workspace_context", "get_activity", "get_workspace_attention"]);
-    expect(calls[4]?.params).toEqual({ workspaceId: "ws_nav001_lab", limit: 100 });
-    expect(calls[2]?.params).toEqual({ workspaceId: "ws_nav001_lab", participants: "omit", since: "con_saved" });
+    expect(methodsOf(calls)).toEqual([
+      "whoami",
+      "list_workspaces",
+      "list_agent_sessions",
+      "get_workspace_context",
+      "get_activity",
+      "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
+    ]);
+    expect(calls[5]?.params).toEqual({ workspaceId: "ws_nav001_lab", limit: 100 });
+    expect(calls[3]?.params).toEqual({ workspaceId: "ws_nav001_lab", participants: "omit", since: "con_saved" });
+    expect(calls[2]?.params).toEqual({ workspaceId: "ws_nav001_lab", limit: 50 });
     expect(elements["recorded-counts"]?.textContent).toBe("57 workspace participants");
     expect(elements["people"]?.textContent).toBe("Participant roster is not in this read.");
     expect(elements["current-work"]?.innerHTML).toContain("Owned-agent relationship is not loaded yet.");
@@ -577,9 +627,12 @@ describe("NAV-003 viewer read boundary", () => {
     await pollOnce();
     expect(methodsOf(calls.slice(afterInitial))).toEqual([
       "list_workspaces",
+      "list_agent_sessions",
       "get_workspace_context",
       "get_activity",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
     ]);
     const contextCall = calls.slice(afterInitial).find((row) => row.method === "get_workspace_context");
     expect(contextCall?.params).toEqual({ workspaceId: "ws_nav001_lab", participants: "omit" });
@@ -591,7 +644,7 @@ describe("NAV-003 viewer read boundary", () => {
     vm.runInContext("state.view = { goal: { title: 'leftover inspector' }, participants: [] }", sandbox);
     fail = true;
     await pollOnce();
-    expect(methodsOf(calls.slice(afterInitial + 4))).toEqual(["list_workspaces"]);
+    expect(methodsOf(calls.slice(afterInitial + 7))).toEqual(["list_workspaces"]);
     expect(vm.runInContext("state.context.goal.title", sandbox)).toBe("Keep the count");
     expect(vm.runInContext("state.view.goal.title", sandbox)).toBe("leftover inspector");
     // The thrown Error is from outside the page realm, so api() keeps its
@@ -600,7 +653,16 @@ describe("NAV-003 viewer read boundary", () => {
     expect(elements["recorded-counts"]?.textContent).toBe("57 workspace participants");
     expect(elements["people"]?.textContent).not.toContain("0 people");
     for (const row of calls) {
-      expect(["whoami", "list_workspaces", "get_workspace_context", "get_activity", "get_workspace_attention"]).toContain(row.method);
+      expect([
+        "whoami",
+        "list_workspaces",
+        "list_agent_sessions",
+        "get_workspace_context",
+        "get_activity",
+        "get_workspace_attention",
+        "list_needs_you",
+        "list_workspace_presence",
+      ]).toContain(row.method);
     }
   });
 });
@@ -1039,6 +1101,9 @@ describe("NAV-003 viewer navigation", () => {
     expect(INDEX_HTML).toContain(">Back<");
     expect(INDEX_HTML).toContain('id="sections"');
     expect(INDEX_HTML).toContain("Needs You");
+    expect(INDEX_HTML).toContain('id="presence-chip"');
+    expect(INDEX_HTML).toContain("Presence appears only when a shared session is live.");
+    expect(INDEX_HTML).not.toContain("Presence and running sessions are not inferred.");
     expect(INDEX_HTML).toContain("Overview");
     expect(INDEX_HTML).toContain(">Activity<");
     expect(INDEX_HTML).not.toContain("Recent changes");

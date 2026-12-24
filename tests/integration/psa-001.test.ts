@@ -417,7 +417,7 @@ describe("S3 — generic unexpected-error boundary", () => {
     const response = await fetch(`${viewer.url}/api/call`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ method: "create_finding", params: {} }),
+      body: JSON.stringify({ method: "add_finding", params: {} }),
     });
 
     expect(response.status).toBe(403);

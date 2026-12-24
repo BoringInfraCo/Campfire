@@ -725,7 +725,7 @@ describe("ATT-001 D5 — surface parity and accessibility", () => {
     try {
       const tools = (await client.listTools()).tools;
       const tool = tools.find((entry) => entry.name === "get_workspace_context");
-      expect(tool?.description).toContain("attentionCoverage");
+      expect(tool?.description).toContain("needsAttention");
 
       const result = (await client.callTool({
         name: "get_workspace_context",
@@ -847,6 +847,8 @@ describe("ATT-001 D6 — boundedness and compatibility", () => {
       "list_agent_sessions",
       "get_agent_session_watch",
       "get_workspace_attention",
+      "list_needs_you",
+      "list_workspace_presence",
       "get_action_proposal",
       // Workspace conversation: the Viewer reads messages; it still refuses every write.
       "list_messages",
@@ -858,24 +860,25 @@ describe("ATT-001 D6 — boundedness and compatibility", () => {
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     try {
       const names = (await client.listTools()).tools.map((tool) => tool.name);
-      // ATT-001 froze 36 tools. NAV-002 adds two read-only tools and does not
-      // remove any. NAV-003 extends the Viewer allowlist only. CAP-001 adds
-      // discover_capabilities and get_read_recipe. Those two project the local
-      // catalog; they are not workspace reads and they are not on the Viewer
-      // allowlist. FAC-001 (A2.11) adds exactly one tool,
-      // `get_workspace_attention`.
-      expect(names).toHaveLength(48);
+      // Post-collapse tree (audit 2026-12-18 section 2): 24 tools. History
+      // folds into get_activity, the per-kind lists into list_records, the
+      // single-record reads into get_record, and the catalog meta-tools are
+      // CLI-only now. The Viewer allowlist above is a service-method list
+      // and is unchanged by the MCP collapse.
+      expect(names).toHaveLength(24);
       for (const name of [
         "get_workspace_context",
-        "update_task",
-        "list_decisions",
+        "upsert_task",
+        "list_records",
         "get_activity",
-        "list_workspace_participants",
-        "get_record_history",
-        "discover_capabilities",
-        "get_read_recipe",
+        "get_record",
+        "manage_workspace",
+        "get_workspace_attention",
       ]) {
         expect(names).toContain(name);
+      }
+      for (const dropped of ["list_workspace_participants", "get_record_history", "discover_capabilities", "get_read_recipe", "preflight"]) {
+        expect(names).not.toContain(dropped);
       }
       const schema = (await client.listTools()).tools.find((tool) => tool.name === "get_workspace_context")
         ?.inputSchema as { properties?: Record<string, unknown> } | undefined;

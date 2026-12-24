@@ -10,6 +10,7 @@ import type { BridgeReport } from "../bridge/report.js";
 
 const KNOWN_CODES: ReadonlySet<string> = new Set<CampfireErrorCode>([
   "ValidationError",
+  "UnsupportedOperation",
   "WorkspaceNotFound",
   "ActorNotFound",
   "SessionNotFound",

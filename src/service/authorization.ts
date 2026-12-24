@@ -29,6 +29,7 @@ export type Operation =
   | "session:report"
   | "session:end"
   | "session:share"
+  | "session:attach"
   | "session:instruct"
   | "session:control"
   | "invite:create"

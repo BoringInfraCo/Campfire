@@ -54,6 +54,17 @@ afterEach(async () => {
 });
 
 describe("HTTP /v1/call", () => {
+  it("returns UnsupportedOperation for an unknown method", async () => {
+    const result = await call(running.url, FIXTURE.tokens.sergio, "not_a_campfire_method");
+
+    expect(result.status).toBe(400);
+    expect(result.body.ok).toBe(false);
+    if (result.body.ok) return;
+    expect(result.body.error).toBe("UnsupportedOperation");
+    expect(result.body.message).toBe("Unknown method: not_a_campfire_method");
+    expect(result.body.details).toEqual({ method: "not_a_campfire_method" });
+  });
+
   it("requires a workspace ID for readiness", async () => {
     const result = await call(running.url, FIXTURE.tokens.sergio, "preflight");
 

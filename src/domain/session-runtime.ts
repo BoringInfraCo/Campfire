@@ -151,7 +151,7 @@ export function assertLocalDeviceProfile(profile: { mode?: string } | undefined)
  * idle lease for SESSION_LEASE_MS.
  */
 export function prepareObservedRuntimeReport(
-  session: { id: string; workspaceId: string },
+  session: { id: string; workspaceId: string; taskId?: string },
   previous: AgentSessionRuntimeReport | undefined,
   state: DeviceObservedState,
   now: string,
@@ -167,6 +167,7 @@ export function prepareObservedRuntimeReport(
     report: {
       sessionId: session.id,
       workspaceId: session.workspaceId,
+      ...(session.taskId === undefined ? {} : { taskId: session.taskId }),
       state,
       origin: "local_supervisor",
       sequence: (previous?.sequence ?? 0) + 1,

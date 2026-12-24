@@ -1,6 +1,6 @@
 # Campfire — Architecture
 
-**Status:** Revised through published `v1.32.0` (v1.32.0 published 2026-11-14 (tag v1.32.0, GitHub Release Latest, four archives, Homebrew/Nix pins and tap updated); OpenTUI is the default Terminal dashboard (classic via --classic or CAMPFIRE_TUI=classic); NOT_OBSERVED items unchanged; the Homebrew formula test uses `campfire --version`; v1.31.0 published 2026-11-14; FAC-001 closed by founder direction); memory-maintenance,
+**Status:** Revised through published `v1.32.0` (v1.32.0 published 2026-11-14 (tag v1.32.0, GitHub Release Latest, four archives, Homebrew/Nix pins and tap updated); the terminal user interface (TUI) shipped in that release is not a current or required product interface; NOT_OBSERVED items unchanged; the Homebrew formula test uses `campfire --version`; v1.31.0 published 2026-11-14; FAC-001 closed by founder direction); memory-maintenance,
 machine-composable MCP, harness Code Mode, and explainable routing boundaries
 recorded November 7, 2026; MEM-001, CMP-001, ActionProposal, PI-000 HOLD, and
 FAC-001 boundaries corrected November 11, 2026
@@ -734,16 +734,30 @@ native client on the owner's machine may file the coding-agent sessions it
 observes there into one local workspace named `This Mac`, on the team the human
 already belongs to.
 
-- **Who writes.** Only the local human, through `ensure_device_workspace` and
-  `observe_device_session` on the loopback Viewer. Both stay off the HTTP,
-  hosted and MCP method catalogs. An agent still registers only its own session
-  with `register_agent_session`.
-- **Viewer exception.** These two methods are the only writes the Viewer
+- **Who writes.** Only the local human, through `ensure_device_workspace`,
+  `observe_device_session` and `attach_device_session` on the loopback Viewer.
+  All three stay off the HTTP, hosted and MCP method catalogs. An agent still
+  registers only its own session with `register_agent_session`.
+- **Viewer exception.** These three methods are the only writes the Viewer
   forwards. It refuses them on a non-loopback bind, from any request carrying
   `Origin` or `Sec-Fetch-Site`, without a JSON content type, and unless the
   process states that its backend is the local in-process service. A remote
   profile is rejected before any write, and a publication freeze applies. Any
   other process on the same machine can still reach a loopback listener.
+- **Beside a published backup.** When the profile database is the read-only
+  backup of a published workspace, the device workspace, observed sessions and
+  attach targets live in the separate writable local database beside it. The
+  backup is untouched. Attaching a session to a workspace stored only in the
+  read-only backup is refused with the same read-only refusal.
+- **Attach.** `attach_device_session` `{sessionId, workspaceId, taskId?}` is
+  owner-human only, for an observed device session, into an active workspace
+  the human participates in and an optional task in that workspace. It moves
+  the same session row (same id) to the target workspace and task, preserving
+  its agent, human, harness, observed title, local key, folder basename and
+  runtime state/sequence so later observations continue in the target
+  workspace. Moving an actively shared session to another workspace is refused
+  until it is unshared; sharing and watch remain owner opt-in. Attach adds no
+  transcript, path or terminal content.
 - **Identity.** A harness with no owned agent gets one, joined to `This Mac`
   through the ordinary invite and join. Its credential is saved to the local
   operator credential file and is never returned to the client.
@@ -752,7 +766,8 @@ already belongs to.
   repeat of the same state at most every 5 seconds. `running` and `idle` carry
   the 180 second lease, so a quit client leaves `unknown`. A later observation
   reopens an `exited` row, but never a session a participant ended. The client
-  targets a 30 second heartbeat.
+  targets a 30 second heartbeat. Listing marks observed sessions without
+  exposing their external key or folder name.
 - **What is stored and published.** The session keeps an external key, an
   observed title and an optional folder basename. The key and folder name are
   local, never published and never listed. A publication carries the title only

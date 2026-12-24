@@ -25,25 +25,21 @@ const AGENT_B: ServerIdentity = {
 };
 
 const EXPECTED_TOOLS = [
-  "preflight",
   "whoami",
   "list_workspaces",
-  "create_workspace",
-  "update_workspace",
-  "get_workspace",
   "get_workspace_context",
   "get_activity",
-  "join_workspace",
-  "invite_workspace",
+  "list_records",
+  "get_record",
+  "manage_workspace",
   "register_agent_session",
-  "create_goal",
-  "update_goal",
+  "upsert_goal",
   "add_finding",
   "add_decision",
   "accept_decision",
-  "create_task",
-  "update_task",
+  "upsert_task",
   "add_artifact",
+  "record_action",
 ];
 
 function createClock(startMs = Date.parse(NOW)): () => string {
@@ -111,8 +107,10 @@ describe("MCP tool surface", () => {
     const { a, toolNames } = await connectAgents();
     expect(toolNames).toEqual(expect.arrayContaining(EXPECTED_TOOLS));
     expect(new Set(toolNames).size).toBe(toolNames.length);
-    const preflight = (await a.listTools()).tools.find((tool) => tool.name === "preflight");
-    expect((preflight?.inputSchema.required as string[] | undefined)).toContain("workspaceId");
+    const whoami = (await a.listTools()).tools.find((tool) => tool.name === "whoami");
+    expect(whoami?.inputSchema.properties?.workspaceId).toBeDefined();
+    expect((whoami?.inputSchema.required as string[] | undefined) ?? []).not.toContain("workspaceId");
+    expect(toolNames).not.toContain("preflight");
   });
 
   it("tells a new session to read the workspace before it contributes", async () => {
@@ -123,10 +121,10 @@ describe("MCP tool surface", () => {
     expect(instructions).toContain("get_workspace_context");
     expect(instructions).toContain("needsYou");
     expect(instructions).toContain("register_agent_session");
-    expect(instructions).toContain("reuse the sessionId it returned");
+    expect(instructions).toContain("reuse its sessionId");
     expect(instructions).toContain("do not register a second session");
     expect(instructions).toContain("Do not treat suggestedNextAction as an order");
-    expect(instructions).toContain("Do not invent one at startup");
+    expect(instructions).toContain("do not invent one at startup");
   });
 
   it("reports the bound identity without accepting an actor parameter", async () => {
@@ -142,8 +140,8 @@ describe("MCP tool surface", () => {
   it("returns the same readiness failure for unbound Codex and OpenCode agents", async () => {
     const { a, b } = await connectAgents();
 
-    const codex = await call(a, "preflight", { workspaceId: FIXTURE.workspaces.billing });
-    const opencode = await call(b, "preflight", { workspaceId: FIXTURE.workspaces.billing });
+    const codex = await call(a, "whoami", { workspaceId: FIXTURE.workspaces.billing });
+    const opencode = await call(b, "whoami", { workspaceId: FIXTURE.workspaces.billing });
 
     expect(codex.isError).toBe(true);
     expect(opencode.isError).toBe(true);
@@ -172,25 +170,25 @@ describe("MCP tool surface", () => {
     expect(codexSession.isError).toBe(false);
     expect(opencodeSession.isError).toBe(false);
 
-    const codex = await call(a, "preflight", { workspaceId: FIXTURE.workspaces.billing });
-    const opencode = await call(b, "preflight", { workspaceId: FIXTURE.workspaces.billing });
+    const codex = await call(a, "whoami", { workspaceId: FIXTURE.workspaces.billing });
+    const opencode = await call(b, "whoami", { workspaceId: FIXTURE.workspaces.billing });
 
     expect(codex.isError).toBe(false);
     expect(opencode.isError).toBe(false);
-    expect(codex.json).toMatchObject({
+    expect(codex.json.preflight).toMatchObject({
       ready: true,
       workspaceId: FIXTURE.workspaces.billing,
       actor: { actorId: FIXTURE.agents.codexSergio, actorType: "agent" },
       sessionId: codexSession.json.id,
-      harness: "codex",
     });
-    expect(opencode.json).toMatchObject({
+    expect(codex.json.harness).toBe("codex");
+    expect(opencode.json.preflight).toMatchObject({
       ready: true,
       workspaceId: FIXTURE.workspaces.billing,
       actor: { actorId: FIXTURE.agents.opencodeAlice, actorType: "agent" },
       sessionId: opencodeSession.json.id,
-      harness: "opencode",
     });
+    expect(opencode.json.harness).toBe("opencode");
   });
 });
 
@@ -239,7 +237,8 @@ describe("cross-harness continuation", () => {
       actorType: "agent",
     });
 
-    const task = await call(a, "create_task", {
+    const task = await call(a, "upsert_task", {
+      action: "create",
       workspaceId: FIXTURE.workspaces.billing,
       title: "Export BILLING_IMAGE_TAG before deploy",
       assignee: { actorId: FIXTURE.agents.opencodeAlice, actorType: "agent" },
@@ -331,11 +330,12 @@ describe("error handling", () => {
     // Authorization runs before retrieval. Existence is checked without
     // returning any workspace state, so an unknown id yields WorkspaceNotFound
     // rather than a misleading membership error.
-    const missing = await call(a, "get_workspace", { workspaceId: "ws_does_not_exist" });
+    const missing = await call(a, "get_workspace_context", { workspaceId: "ws_does_not_exist" });
     expect(missing.isError).toBe(true);
     expect(missing.json.error).toBe("WorkspaceNotFound");
 
-    const joinMissing = await call(a, "join_workspace", {
+    const joinMissing = await call(a, "manage_workspace", {
+      action: "join",
       workspaceId: "ws_does_not_exist",
     });
     expect(joinMissing.isError).toBe(true);
@@ -364,7 +364,7 @@ describe("error handling", () => {
     const outputs: ToolOutcome[] = [
       await call(a, "whoami"),
       await call(a, "list_workspaces"),
-      await call(a, "get_workspace", { workspaceId: FIXTURE.workspaces.billing }),
+      await call(a, "list_records", { workspaceId: FIXTURE.workspaces.billing, kind: "task" }),
       await call(a, "get_workspace_context", { workspaceId: FIXTURE.workspaces.billing }),
       await call(a, "get_activity", { workspaceId: FIXTURE.workspaces.billing }),
     ];
@@ -437,7 +437,8 @@ describe("workspace creation isolation", () => {
   it("does not list a workspace Agent B has not joined", async () => {
     const { a, b } = await connectAgents();
 
-    const created = await call(a, "create_workspace", {
+    const created = await call(a, "manage_workspace", {
+      action: "create",
       teamId: FIXTURE.teamId,
       name: "agent-a-only",
     });
@@ -453,7 +454,8 @@ describe("workspace creation isolation", () => {
     });
     expect(session.isError).toBe(false);
 
-    const goal = await call(a, "create_goal", {
+    const goal = await call(a, "upsert_goal", {
+      action: "create",
       workspaceId: created.json.id,
       title: "Keep this workspace private until B joins",
     });

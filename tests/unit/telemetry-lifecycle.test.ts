@@ -198,9 +198,10 @@ describe("the mcp activation boundary", () => {
     expect(posted.every((body) => body.installationId === state.installationId)).toBe(true);
   });
 
-  it("activates on a successful create_workspace without spending the daily activity budget", async () => {
+  it("activates on a successful manage_workspace action=create without spending the daily activity budget", async () => {
     const client = await connect();
-    const result = await callTool(client, "create_workspace", {
+    const result = await callTool(client, "manage_workspace", {
+      action: "create",
       teamId: FIXTURE.teamId,
       name: "example-workspace-for-activation",
     });
@@ -215,7 +216,7 @@ describe("the mcp activation boundary", () => {
     expect(eventNames()).toEqual(["activated"]);
   });
 
-  it("activates on a successful join_workspace", async () => {
+  it("activates on a successful manage_workspace action=join", async () => {
     // A workspace the agent is not yet a participant of, invited through the
     // service so the setup itself crosses no MCP boundary.
     const fresh = service.createWorkspace(HUMAN_CONTEXT, { teamId: FIXTURE.teamId, name: "example-join-workspace" });
@@ -226,7 +227,7 @@ describe("the mcp activation boundary", () => {
     });
 
     const client = await connect();
-    const result = await callTool(client, "join_workspace", { workspaceId: fresh.id });
+    const result = await callTool(client, "manage_workspace", { action: "join", workspaceId: fresh.id });
     await flush();
 
     expect(result.isError).toBe(false);
@@ -260,9 +261,9 @@ describe("the mcp activation boundary", () => {
         workspaceId: FIXTURE.workspaces.billing,
       }),
     );
-    outcomes.push(await callTool(billing, "preflight", { workspaceId: FIXTURE.workspaces.billing }));
+    outcomes.push(await callTool(billing, "whoami", { workspaceId: FIXTURE.workspaces.billing }));
     outcomes.push(await callTool(billing, "list_workspaces"));
-    outcomes.push(await callTool(billing, "get_workspace", { workspaceId: FIXTURE.workspaces.billing }));
+    outcomes.push(await callTool(billing, "list_records", { workspaceId: FIXTURE.workspaces.billing, kind: "task" }));
     outcomes.push(await callTool(billing, "get_activity", { workspaceId: FIXTURE.workspaces.billing }));
     outcomes.push(await callTool(billing, "add_finding", {
       workspaceId: FIXTURE.workspaces.billing,
@@ -275,7 +276,7 @@ describe("the mcp activation boundary", () => {
         workspaceId: fresh.id,
       }),
     );
-    outcomes.push(await callTool(freshWorkspace, "create_goal", { workspaceId: fresh.id, title: "Ship example-repo" }));
+    outcomes.push(await callTool(freshWorkspace, "upsert_goal", { action: "create", workspaceId: fresh.id, title: "Ship example-repo" }));
     await flush();
 
     // Every one of these really succeeded: a failing call proves nothing about

@@ -15,7 +15,13 @@ export type QualifyingMutation =
   | { kind: "task.updated"; from: TaskStatus; to: TaskStatus }
   | { kind: "goal.updated"; from: GoalStatus; to: GoalStatus }
   | { kind: "artifact.created" }
-  | { kind: "workspace.updated"; from: WorkspaceStatus; to: WorkspaceStatus };
+  | {
+      kind: "workspace.updated";
+      from?: WorkspaceStatus;
+      to?: WorkspaceStatus;
+      name?: string;
+      previousName?: string;
+    };
 
 export function eventTypeForMutation(mutation: QualifyingMutation): CampfireEventType | undefined {
   switch (mutation.kind) {
@@ -36,7 +42,10 @@ export function eventTypeForMutation(mutation: QualifyingMutation): CampfireEven
     case "goal.updated":
       return mutation.from !== "completed" && mutation.to === "completed" ? "goal.completed" : undefined;
     case "workspace.updated":
-      return mutation.from !== "completed" && mutation.to === "completed"
+      return mutation.from !== undefined &&
+        mutation.to !== undefined &&
+        mutation.from !== "completed" &&
+        mutation.to === "completed"
         ? "workspace.completed"
         : undefined;
     default: {
