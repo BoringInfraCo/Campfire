@@ -1,4 +1,4 @@
-# Campfire 1.39.1 release context
+# Campfire 1.39.2 release context
 
 > Controlled Cloud alpha. An admitted owner publishes and shares, and the
 > installed CLI previews, accepts, or declines one invitation link. There is no
@@ -7,7 +7,7 @@
 > install the latest published release archives. This source snapshot does not deploy the
 > Worker. `bun` can run the installer; the CLI still runs on Node.js 22.
 
-This public source snapshot was exported on 2026-12-27 from private canonical source commit `6b4d4463ade08f66fab3f85ffc1e58d2ced95227` (dated 2026-12-26T21:53:31-05:00). The identifier is retained for provenance; the private development history and private workspace data are intentionally not mirrored.
+This public source snapshot was exported on 2026-12-27 from private canonical source commit `a4d332ab10c471b77ec4d1e1424b6aa70f09184c` (dated 2026-12-26T23:21:48-05:00). The identifier is retained for provenance; the private development history and private workspace data are intentionally not mirrored.
 
 ## Goal
 
@@ -80,12 +80,12 @@ Ship a harness-independent shared workspace where people and authorized agents c
 ## Artifacts
 
 - This source snapshot and its manifest.
-- The versioned installer source for v1.39.1.
+- The versioned installer source for v1.39.2.
 - Darwin and Linux release archives for ARM64 and x64, with SHA-256 files, are produced by the public release workflow after publication.
 
 ## Verification
 
-At source preparation, the private 1.39.1 candidate passed type checking,
+At source preparation, the private 1.39.2 candidate passed type checking,
 build, local Darwin ARM64 packaging, and a deployment dry run against a
 distinctly named isolated Worker configuration. The pin-scoped v1.26.2
 full-suite run records 132 files / 1,581 tests with 1,580 passing and one opt-in

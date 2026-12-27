@@ -2,7 +2,7 @@
  * Production CLI presentation for the chosen approval card, setup receipt,
  * and recorded work-history timeline. Fixture rendering only.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   APPROVAL_CONSEQUENCE,
   canOfferApprovalCard,
@@ -11,7 +11,8 @@ import {
 } from "../../src/cli/approval-card.js";
 import { formatAgentSetupReport } from "../../src/bootstrap/agent-setup.js";
 import { formatWorkspaceWorkHistory } from "../../src/cli/work-history.js";
-import { renderStepTree } from "../../src/cli/step-tree.js";
+import { LiveStepTree, renderStepTree } from "../../src/cli/step-tree.js";
+import { LiveSpinner, spinnerFrame } from "../../src/cli/spinner.js";
 import type { ActionProposalView } from "../../src/service/service.js";
 import type { WorkspaceChangesResult } from "../../src/cli/projections.js";
 import type { CliTermCaps } from "../../src/cli/term.js";
@@ -175,6 +176,39 @@ describe("step tree", () => {
     expect(text).toContain("service");
     expect(text).toContain("waiting");
     expect(text).not.toMatch(/subagent|delegate/i);
+  });
+
+  it("uses a named spinner only while a step is running", () => {
+    const running = renderStepTree("Campfire setup", [
+      { name: "service", state: "run", detail: "Checking the local service.", spinner: "connecting" },
+    ], { ...caps, motion: true, ascii: false }, { ms: 0 }).join("\n");
+    expect(running).toContain(spinnerFrame("connecting", 0, { ascii: false, motion: true }));
+    expect(spinnerFrame("connecting", 0, { ascii: false, motion: true })).toBe("●──○");
+    expect(spinnerFrame("writing", 0, { ascii: false, motion: true })).toBe("█   ");
+    expect(spinnerFrame("installing", 100, { ascii: false, motion: true })).toBe("▔▁▁▁");
+    expect(spinnerFrame("reading", 0, { ascii: false, motion: true })).toBe("▬╍╍╍");
+    const still = spinnerFrame("connecting", 400, { ascii: false, motion: false });
+    expect(still).toBe(spinnerFrame("connecting", 0, { ascii: false, motion: false }));
+    expect(spinnerFrame("connecting", 0, { ascii: true, motion: true })).toBe("..");
+  });
+
+  it("restores the cursor if a live wait is interrupted", () => {
+    const writes: string[] = [];
+    const stream = {
+      write(chunk: string) {
+        writes.push(String(chunk));
+        return true;
+      },
+    } as NodeJS.WriteStream;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const spinner = new LiveSpinner("connecting", "Starting Campfire", stream, { ...caps, tty: true, motion: false });
+    spinner.start();
+    const interrupt = process.listeners("SIGINT").at(-1);
+    interrupt?.("SIGINT");
+    expect(writes.join("")).toContain("\x1b[?25h");
+    expect(kill).toHaveBeenCalledWith(process.pid, "SIGINT");
+    spinner.stop();
+    kill.mockRestore();
   });
 });
 

@@ -1,9 +1,8 @@
 {
   "schemaVersion": 1,
-  "version": "1.39.1",
-  "sourceCommit": "6b4d4463ade08f66fab3f85ffc1e58d2ced95227",
-  "installChannelsCommit": "48c97bf480203d156d756b83d5a1ab48b30990dc",
-  "sourceDate": "2026-12-26T21:53:31-05:00",
+  "version": "1.39.2",
+  "sourceCommit": "a4d332ab10c471b77ec4d1e1424b6aa70f09184c",
+  "sourceDate": "2026-12-26T23:21:48-05:00",
   "exportedAt": "2026-12-27T00:00:00.000Z",
   "files": [
     ".github/workflows/ci.yml",
@@ -188,6 +187,7 @@
     "public/campfire/v1.38.0/install.sh",
     "public/campfire/v1.39.0/install.sh",
     "public/campfire/v1.39.1/install.sh",
+    "public/campfire/v1.39.2/install.sh",
     "public/campfire/v1.4.0/install.sh",
     "public/campfire/v1.5.0/install.sh",
     "public/campfire/v1.6.0/install.sh",
@@ -278,6 +278,7 @@
     "src/cli/service-owner.ts",
     "src/cli/session-host-catalog.ts",
     "src/cli/session-host.ts",
+    "src/cli/spinner.ts",
     "src/cli/step-tree.ts",
     "src/cli/strict-args.ts",
     "src/cli/term.ts",

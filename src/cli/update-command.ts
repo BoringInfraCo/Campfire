@@ -17,6 +17,7 @@ import { shouldAnnounce } from "../update/notice.js";
 import type { PublishedRelease } from "../update/types.js";
 import type { ParsedArgs } from "./args.js";
 import { ownedCampfireService } from "./service-owner.js";
+import { LiveSpinner } from "./spinner.js";
 import { LiveStepTree, type StepTreeNode } from "./step-tree.js";
 import { readCliTermCaps } from "./term.js";
 
@@ -314,7 +315,10 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
       if (current === "done" || phases.indexOf(phase) < phases.indexOf(current as (typeof phases)[number])) {
         return { name: phase, state: "done" };
       }
-      if (phase === current) return { name: phase, state: "run" };
+      if (phase === current) {
+        const spinner = phase === "verify" || phase === "smoke" ? "doubleChecking" : "installing";
+        return { name: phase, state: "run", spinner };
+      }
       return { name: phase, state: "wait" };
     });
     tree.set(nodes);
@@ -332,35 +336,41 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
   }).finally(() => tree?.stop());
   if (!replaced.ok) throw new ValidationError(replaced.recovery, { field: "update", code: replaced.code });
   if (owner !== undefined && layout.binPath !== undefined && layout.prefix !== undefined) {
+    const restartSpinner = live ? new LiveSpinner("connecting", "Restarting Campfire", process.stdout, caps) : undefined;
+    restartSpinner?.start();
     let child: { kill: () => void };
     try {
-      await owner.stop();
-      child = (deps.reexec ?? defaultReexec)(layout.binPath, owner.argv);
-    } catch {
-      restorePreviousInstall(layout.prefix);
-      throw new ValidationError(
-        "The new Campfire did not start. The previous version was restored. Start it again with: campfire start",
-        { field: "update" },
-      );
-    }
-    const healthBase = owner.apiUrl ?? owner.viewerUrl;
-    const healthy = healthBase === undefined
-      ? false
-      : await pollHealth(
-          () => (deps.fetchHealth ?? readHealth)(new URL("/health", healthBase).toString()),
-          pinned.version,
-          20,
-          deps.fetchHealth === undefined ? 250 : 0,
+      try {
+        await owner.stop();
+        child = (deps.reexec ?? defaultReexec)(layout.binPath, owner.argv);
+      } catch {
+        restorePreviousInstall(layout.prefix);
+        throw new ValidationError(
+          "The new Campfire did not start. The previous version was restored. Start it again with: campfire start",
+          { field: "update" },
         );
-    if (!healthy) {
-      child.kill();
-      restorePreviousInstall(layout.prefix);
-      throw new ValidationError(
-        "The new Campfire did not pass its health check. The previous version was restored. Start it again with: campfire start",
-        { field: "update" },
-      );
+      }
+      const healthBase = owner.apiUrl ?? owner.viewerUrl;
+      const healthy = healthBase === undefined
+        ? false
+        : await pollHealth(
+            () => (deps.fetchHealth ?? readHealth)(new URL("/health", healthBase).toString()),
+            pinned.version,
+            20,
+            deps.fetchHealth === undefined ? 250 : 0,
+          );
+      if (!healthy) {
+        child.kill();
+        restorePreviousInstall(layout.prefix);
+        throw new ValidationError(
+          "The new Campfire did not pass its health check. The previous version was restored. Start it again with: campfire start",
+          { field: "update" },
+        );
+      }
+      discardPreviousInstall(layout.prefix);
+    } finally {
+      restartSpinner?.stop();
     }
-    discardPreviousInstall(layout.prefix);
     emit(json, {
       installed,
       target: pinned.version,

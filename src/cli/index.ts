@@ -34,6 +34,7 @@ import {
 } from "./approval-card.js";
 import { readCliTermCaps } from "./term.js";
 import { LiveStepTree, renderStepTree, type StepTreeNode } from "./step-tree.js";
+import { LiveSpinner } from "./spinner.js";
 import { formatWorkspaceWorkHistory } from "./work-history.js";
 import { openLocalListener, probeCampfireVersion } from "../bootstrap/listener-attach.js";
 import { openLoopbackUrl, shouldOpenBrowser } from "../bootstrap/local-workspace.js";
@@ -1077,7 +1078,14 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
             detail: step.detail,
           };
         }
-        if (running?.id === node.name) return { name: node.name, state: "run", detail: running.detail };
+        if (running?.id === node.name) {
+          const spinner = node.name === "connect" || node.name === "service"
+            ? "connecting"
+            : node.name === "profile" || node.name === "workspace"
+              ? "writing"
+              : "thinking";
+          return { name: node.name, state: "run", detail: running.detail, spinner };
+        }
         return node;
       }));
     };
@@ -1307,17 +1315,27 @@ async function cmdDoctor(parsed: ParsedArgs): Promise<void> {
       );
       return;
     }
-    const report = await diagnoseHosted(
-      async (method, params) => {
-        try {
-          return await campfireHttpCall({ baseUrl: url, token, method, params });
-        } catch (error) {
-          if (error instanceof CampfireError) throw error;
-          throw new CampfireError("ValidationError", "Unable to reach Campfire", { nextAction: "start_campfire_serve" });
-        }
-      },
-      { workspaceId, harness, reachable: true, sessionId, expectedAgentId: access?.agent?.id },
-    );
+    const caps = readCliTermCaps();
+    const spinner = !asJson && caps.tty
+      ? new LiveSpinner("reading", "Checking the hosted workspace", process.stdout, caps)
+      : undefined;
+    spinner?.start();
+    let report: DoctorReport;
+    try {
+      report = await diagnoseHosted(
+        async (method, params) => {
+          try {
+            return await campfireHttpCall({ baseUrl: url, token, method, params });
+          } catch (error) {
+            if (error instanceof CampfireError) throw error;
+            throw new CampfireError("ValidationError", "Unable to reach Campfire", { nextAction: "start_campfire_serve" });
+          }
+        },
+        { workspaceId, harness, reachable: true, sessionId, expectedAgentId: access?.agent?.id },
+      );
+    } finally {
+      spinner?.stop();
+    }
     printDoctor(report, asJson, { workspaceId, harness });
     return;
   }
@@ -3431,59 +3449,72 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
       throw new ValidationError("--viewer-port must be an integer between 0 and 65535", { field: "viewer-port" });
     }
     const call = (method: string, params: Record<string, unknown> = {}) => campfireHttpCall({ baseUrl: access.url, token: access.token, method, params });
-    const who = await call("whoami") as { actor: ActorRef };
-    if (who.actor?.actorType !== "human" || access.url === profile.url && who.actor.actorId !== profile.humanId) {
-      throw new ValidationError("Remote Viewer requires the recipient's human credential", { field: "credentials", nextAction: "use_recipient_human_credential" });
-    }
-    const workspaces = await call("list_workspaces") as WorkspaceSummary[];
+    const startCaps = readCliTermCaps();
+    const startSpinner = commandOutput(parsed) === "human" && startCaps.tty
+      ? new LiveSpinner("connecting", "Starting Campfire", process.stdout, startCaps)
+      : undefined;
+    startSpinner?.start();
+    let who: { actor: ActorRef };
+    let workspaces: WorkspaceSummary[];
     const prepared: SupportedHarness[] = [];
-    if (connect) {
-      const selected = optionalFlag(parsed.flags, "harness");
-      const installed = detectInstalledHarnesses();
-      const harnesses = profile.agents.map((agent) => agent.harness).filter((harness): harness is "codex" | "opencode" => {
-        if (harness !== "codex" && harness !== "opencode") return false;
-        return selected === undefined ? installed.includes(harness) : harness === selected;
-      });
-      if (selected !== undefined && harnesses.length === 0) {
-        throw new ValidationError("Selected harness has no enrolled recipient agent", { field: "harness", nextAction: "enroll_selected_harness" });
+    let viewer: Awaited<ReturnType<typeof startCampfireViewer>>;
+    try {
+      const whoResult = await call("whoami") as { actor: ActorRef };
+      who = whoResult;
+      if (who.actor?.actorType !== "human" || access.url === profile.url && who.actor.actorId !== profile.humanId) {
+        throw new ValidationError("Remote Viewer requires the recipient's human credential", { field: "credentials", nextAction: "use_recipient_human_credential" });
       }
-      const override = optionalFlag(parsed.flags, "config");
-      if (override !== undefined && harnesses.length !== 1) {
-        throw new ValidationError("Select one enrolled --harness when using --config", { field: "config" });
-      }
-      const plans = harnesses.map((harness) => {
-        const agentAccess = resolveRemoteAccess({ harness }, { ...process.env, CAMPFIRE_TOKEN: undefined });
-        const saved = savedEnrollmentConnection(harness);
-        const openCodeMajor = harness === "opencode" ? saved?.opencodeMajor ?? detectOpenCodeMajor() : undefined;
-        const configPath = override ?? saved?.configPath ?? defaultHarnessConfigPath(harness);
-        const input = { harness, configPath, url: agentAccess.url, agentToken: agentAccess.token,
-          ...(harness === "opencode" ? { credentialProfileDir: resolveProfilePaths().configDir } : {}),
-          workspaceId: profile.workspaceId, mcpCommand: optionalFlag(parsed.flags, "mcp-command") ?? saved?.mcpCommand ?? process.argv[1] ?? "campfire", rejectConflicting: true,
-          ...(saved?.serverName === undefined ? {} : { serverName: saved.serverName }),
-          ...(openCodeMajor === undefined ? {} : { opencodeMajor: openCodeMajor }) };
-        try {
-          assertConnectionCompatible(input);
-        } catch (error) {
-          if (error instanceof CampfireError && error.details?.nextAction === "use_isolated_harness_config") {
-            throw new ValidationError(
-              `${harness} already has a Campfire connection for another profile. Run campfire start --no-connect to open the read-only Viewer without changing it; use an isolated harness config to connect this profile.`,
-              { field: "config", nextAction: "up_without_harness_connection" },
-            );
+      workspaces = await call("list_workspaces") as WorkspaceSummary[];
+      if (connect) {
+        const selected = optionalFlag(parsed.flags, "harness");
+        const installed = detectInstalledHarnesses();
+        const harnesses = profile.agents.map((agent) => agent.harness).filter((harness): harness is "codex" | "opencode" => {
+          if (harness !== "codex" && harness !== "opencode") return false;
+          return selected === undefined ? installed.includes(harness) : harness === selected;
+        });
+        if (selected !== undefined && harnesses.length === 0) {
+          throw new ValidationError("Selected harness has no enrolled recipient agent", { field: "harness", nextAction: "enroll_selected_harness" });
+        }
+        const override = optionalFlag(parsed.flags, "config");
+        if (override !== undefined && harnesses.length !== 1) {
+          throw new ValidationError("Select one enrolled --harness when using --config", { field: "config" });
+        }
+        const plans = harnesses.map((harness) => {
+          const agentAccess = resolveRemoteAccess({ harness }, { ...process.env, CAMPFIRE_TOKEN: undefined });
+          const saved = savedEnrollmentConnection(harness);
+          const openCodeMajor = harness === "opencode" ? saved?.opencodeMajor ?? detectOpenCodeMajor() : undefined;
+          const configPath = override ?? saved?.configPath ?? defaultHarnessConfigPath(harness);
+          const input = { harness, configPath, url: agentAccess.url, agentToken: agentAccess.token,
+            ...(harness === "opencode" ? { credentialProfileDir: resolveProfilePaths().configDir } : {}),
+            workspaceId: profile.workspaceId, mcpCommand: optionalFlag(parsed.flags, "mcp-command") ?? saved?.mcpCommand ?? process.argv[1] ?? "campfire", rejectConflicting: true,
+            ...(saved?.serverName === undefined ? {} : { serverName: saved.serverName }),
+            ...(openCodeMajor === undefined ? {} : { opencodeMajor: openCodeMajor }) };
+          try {
+            assertConnectionCompatible(input);
+          } catch (error) {
+            if (error instanceof CampfireError && error.details?.nextAction === "use_isolated_harness_config") {
+              throw new ValidationError(
+                `${harness} already has a Campfire connection for another profile. Run campfire start --no-connect to open the read-only Viewer without changing it; use an isolated harness config to connect this profile.`,
+                { field: "config", nextAction: "up_without_harness_connection" },
+              );
+            }
+            throw error;
           }
-          throw error;
+          return input;
+        });
+        for (const input of plans) {
+          const written = prepareConnection(input).harness;
+          if (written !== "codex" && written !== "opencode") {
+            throw new ValidationError("Remote Viewer connect prepares Codex or OpenCode only.", { field: "harness" });
+          }
+          prepared.push(written);
         }
-        return input;
-      });
-      for (const input of plans) {
-        const written = prepareConnection(input).harness;
-        if (written !== "codex" && written !== "opencode") {
-          throw new ValidationError("Remote Viewer connect prepares Codex or OpenCode only.", { field: "harness" });
-        }
-        prepared.push(written);
       }
+      viewer = await startCampfireViewer({ call, host: DEFAULT_VIEWER_HOST, port: viewerPort,
+        theme: optionalFlag(parsed.flags, "theme") ?? DEFAULT_VIEWER_THEME, workspaceHint: "joined" });
+    } finally {
+      startSpinner?.stop();
     }
-    const viewer = await startCampfireViewer({ call, host: DEFAULT_VIEWER_HOST, port: viewerPort,
-      theme: optionalFlag(parsed.flags, "theme") ?? DEFAULT_VIEWER_THEME, workspaceHint: "joined" });
     try {
       const openBrowser = parsed.flags["no-open"] !== true && shouldOpenBrowser();
       if (openBrowser) {
@@ -3600,16 +3631,25 @@ async function cmdUp(parsed: ParsedArgs): Promise<void> {
     if (!Number.isInteger(viewerPort) || viewerPort < 0 || viewerPort > 65535) {
       throw new ValidationError("--viewer-port must be an integer between 0 and 65535", { field: "viewer-port" });
     }
-    running = await openLocalListener({
-      runtime,
-      human: { actor },
-      httpHost,
-      httpPort,
-      viewerPort,
-      portPinned,
-      viewerPortPinned,
-      operator: local,
-    });
+    const startCaps = readCliTermCaps();
+    const startSpinner = commandOutput(parsed) === "human" && startCaps.tty
+      ? new LiveSpinner("connecting", "Starting Campfire", process.stdout, startCaps)
+      : undefined;
+    startSpinner?.start();
+    try {
+      running = await openLocalListener({
+        runtime,
+        human: { actor },
+        httpHost,
+        httpPort,
+        viewerPort,
+        portPinned,
+        viewerPortPinned,
+        operator: local,
+      });
+    } finally {
+      startSpinner?.stop();
+    }
     if (!running.owned) {
       const attached = running;
       running = undefined;

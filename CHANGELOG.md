@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.39.2
+
+- Human `campfire setup --apply`, `campfire update`, hosted `campfire doctor`, and `campfire start` show named spinners for the local wait. JSON stays the existing report. Campfire does not start or schedule agents.
+- No new commands, no schema or migration, and no Worker change. This release does not deploy the Worker. The live curl installer defaults to GitHub latest. NOT OBSERVED: a live terminal observation of the production spinner, interactive TTY review of a real proposed action, the two-person/two-computer continuation run including owner-offline continuation, production concurrency, an authenticated production read on the new paths, member removal (not implemented), and a real `/update` install. Homebrew and Nix stay on the published v1.39.1 archives until the v1.39.2 checksums exist.
+
 ## 1.39.1
 
 - Human `campfire setup --apply`, `campfire doctor`, and `campfire update` show a step tree. On a terminal, the current step uses a spinner. JSON stays the existing report. Setup still reports `configured_no_agent_read` until an agent read is observed. Campfire does not start or schedule agents for this tree.
