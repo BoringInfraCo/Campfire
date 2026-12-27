@@ -13,8 +13,8 @@ const formula = readFileSync(resolve(root, "packaging/homebrew/campfire.rb"), "u
 const flake = readFileSync(resolve(root, "flake.nix"), "utf8");
 const exporterPath = resolve(root, "scripts/export-public-release.mjs");
 const packageVersion = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).version as string;
-// The four published v1.39.2 archives are the Homebrew and Nix pin.
-const pinnedVersion = "1.39.2";
+// The four published v1.39.3 archives are the Homebrew and Nix pin.
+const pinnedVersion = "1.39.3";
 
 function digestsFromFormula(text: string): Record<string, string> {
   const digests: Record<string, string> = {};

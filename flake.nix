@@ -8,7 +8,7 @@
       # Pins the published release archives. Update with
       # `node scripts/sync-install-channels.mjs` after the four checksums exist.
       # This flake does not compile better-sqlite3 and does not send telemetry.
-      version = "1.39.2";
+      version = "1.39.3";
       systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
       campfireFor = system:
@@ -17,19 +17,19 @@
           archives = {
             aarch64-darwin = {
               name = "campfire-darwin-arm64.tar.gz";
-              hash = "sha256-+uSwxkYEecMSiRMTW+n87XeVL9Z6HK2hoOeQfYRFVkk="; # campfire-darwin-arm64.tar.gz
+              hash = "sha256-ZTwG1HLlMIjP2DNiAcQVa4YFqucrYqbYC6qUKGoS4a8="; # campfire-darwin-arm64.tar.gz
             };
             x86_64-darwin = {
               name = "campfire-darwin-x64.tar.gz";
-              hash = "sha256-3Wkinft7QBpMq6PYxSa9UP7Pk2zsewyT3lLGewSpk3M="; # campfire-darwin-x64.tar.gz
+              hash = "sha256-JJJVVVE02Yx0RDVZ+s4qa62XaNj2GZ97NwT4rL1sXFQ="; # campfire-darwin-x64.tar.gz
             };
             aarch64-linux = {
               name = "campfire-linux-arm64.tar.gz";
-              hash = "sha256-d+CgoJSpAtwIzXG7JIt02e4g2QkGlKvSY4QHnZpvm7U="; # campfire-linux-arm64.tar.gz
+              hash = "sha256-wu6kB5oOhcP/5dYtDjP96qoWjAX/KMI5qY61XLyM/N0="; # campfire-linux-arm64.tar.gz
             };
             x86_64-linux = {
               name = "campfire-linux-x64.tar.gz";
-              hash = "sha256-LzzGjyqc3tUWs/qAzHb7hRojzeLrVm+fo4EkXPI8n5Y="; # campfire-linux-x64.tar.gz
+              hash = "sha256-Q6AtYuHhpoT/wiz0/7cHw9bMnCCKVnDpyXCSzJUTWKg="; # campfire-linux-x64.tar.gz
             };
           };
           archive = archives.${system};
