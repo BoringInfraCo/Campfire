@@ -77,6 +77,102 @@ log() {
   printf '%s\n' "$1"
 }
 
+# Download progress uses the cli-kit fade bar. curl | sh keeps stdout on the
+# terminal; a pipe, CI, or dumb terminal stays plain.
+# Copyright (c) 2026 Ben Gordon
+# https://github.com/benjilx/cli-kit
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+progress_tty() {
+  [ -t 1 ] || return 1
+  [ "${TERM:-}" != "dumb" ] || return 1
+  [ "${CAMPFIRE_NONINTERACTIVE:-}" != "1" ] || return 1
+  [ -z "${CI:-}" ] || return 1
+  return 0
+}
+
+tarball_bytes() {
+  curl -fsSLI "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }'
+}
+
+fade_bar() {
+  # $1 = bytes done, $2 = total bytes, $3 = width
+  awk -v done="$1" -v total="$2" -v width="$3" 'BEGIN {
+    if (total <= 0) total = 1
+    p = done / total
+    if (p > 1) p = 1
+    x = p * (width + 3)
+    drawn = 0
+    for (i = 0; i < width; i++) {
+      d = x - i
+      if (d >= 4 || p >= 1) printf "█"
+      else if (d >= 3) printf "▓"
+      else if (d >= 2) printf "▒"
+      else if (d >= 1) printf "░"
+      else break
+      drawn++
+    }
+    for (i = drawn; i < width; i++) printf "·"
+  }'
+}
+
+draw_download_bar() {
+  total="$1"
+  dest="$2"
+  size=0
+  if [ -f "$dest" ]; then
+    size="$(wc -c < "$dest" | tr -d ' ')"
+  fi
+  if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
+    pct=$((size * 100 / total))
+    [ "$pct" -gt 99 ] && pct=99
+    printf '\r\033[2Kdownload  %s  %s%%' "$(fade_bar "$size" "$total" 28)" "$pct"
+  else
+    printf '\r\033[2Kdownload  %s' "$(fade_bar 1 4 28)"
+  fi
+}
+
+download_tarball() {
+  url="$1"
+  dest="$2"
+  if ! progress_tty; then
+    curl -fsSL -o "$dest" "$url"
+    return
+  fi
+  total="$(tarball_bytes "$url")"
+  curl -fsSL -o "$dest" "$url" &
+  pid=$!
+  trap 'kill "$pid" 2>/dev/null || true; printf "\r\033[2K"; exit 1' INT TERM
+  while kill -0 "$pid" 2>/dev/null; do
+    draw_download_bar "$total" "$dest"
+    sleep 0.2
+  done
+  if ! wait "$pid"; then
+    trap - INT TERM
+    printf '\r\033[2K'
+    return 1
+  fi
+  trap - INT TERM
+  draw_download_bar "$total" "$dest"
+  printf '\r\033[2K'
+}
+
 fail() {
   printf '%s: error: %s\n' "$PROG" "$1" >&2
   exit 1
@@ -505,7 +601,7 @@ npm_fallback() {
 
 if [ -n "$LOCAL_TARBALL" ]; then
   cp "$LOCAL_TARBALL" "$PKG" || fail "could not copy $LOCAL_TARBALL"
-elif ! curl -fsSL -o "$PKG" "$TARBALL_URL"; then
+elif ! download_tarball "$TARBALL_URL" "$PKG"; then
   if [ "$USING_RELEASE" = "1" ]; then
     npm_fallback "no release tarball for $OS/$ARCH at $TARBALL_URL"
   else

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.39.3
+
+- A human terminal `curl` install shows a fade download bar from the bytes received. On a human terminal, `campfire connect` and `campfire setup --apply` can ask which harness to connect when `--harness` is omitted. JSON and pipes stay plain and still require `--harness`.
+- No new commands, no schema or migration, and no Worker change. This release does not deploy the Worker. The live curl installer defaults to GitHub latest. NOT OBSERVED: a live terminal observation of the public curl installer bar, a live terminal observation of the harness choice card, interactive TTY review of a real proposed action, the two-person/two-computer continuation run including owner-offline continuation, production concurrency, an authenticated production read on the new paths, member removal (not implemented), and a real `/update` install. Homebrew and Nix stay on the published v1.39.2 archives until the v1.39.3 checksums exist.
+
 ## 1.39.2
 
 - Human `campfire setup --apply`, `campfire update`, hosted `campfire doctor`, and `campfire start` show named spinners for the local wait. JSON stays the existing report. Campfire does not start or schedule agents.

@@ -236,6 +236,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
       "Agent-readable setup contract. Creates no state and prints no credential.",
       "With --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>] it sets up that one harness and can be run again.",
       "Human --apply output is a step tree. JSON stays the setup report.",
+      "On a human terminal, setup --apply can ask which harness to connect when --harness is omitted.",
       "Human credential: operator CLI / administration.",
       "Agent credential: exactly one harness process (CAMPFIRE_TOKEN).",
       "Handoff: no credential.",
@@ -265,6 +266,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     "campfire connect --harness codex|claude-code|opencode [--config <path>] [--url <url>] [--token <agent-token>] [--workspace <id>] [--mcp-command <path>] [--output auto|human|json]",
     { ...WRITE, workspaceScoped: false, related: ["start", "doctor"], notes: [
       "Writes only that harness's Campfire MCP block. Unrelated settings stay in place.",
+      "On a human terminal, omitting --harness asks which harness to connect.",
       "After onboard, --token / --config / --workspace can come from the local profile.",
       "The agent token is stored in the config file and is not printed.",
       "Reload the harness or start a fresh process. Approval may be required.",

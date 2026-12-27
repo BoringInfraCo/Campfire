@@ -13,6 +13,7 @@ import { formatAgentSetupReport } from "../../src/bootstrap/agent-setup.js";
 import { formatWorkspaceWorkHistory } from "../../src/cli/work-history.js";
 import { LiveStepTree, renderStepTree } from "../../src/cli/step-tree.js";
 import { LiveSpinner, spinnerFrame } from "../../src/cli/spinner.js";
+import { renderChoiceCard } from "../../src/cli/choice-card.js";
 import type { ActionProposalView } from "../../src/service/service.js";
 import type { WorkspaceChangesResult } from "../../src/cli/projections.js";
 import type { CliTermCaps } from "../../src/cli/term.js";
@@ -209,6 +210,25 @@ describe("step tree", () => {
     expect(kill).toHaveBeenCalledWith(process.pid, "SIGINT");
     spinner.stop();
     kill.mockRestore();
+  });
+});
+
+describe("connect choice card", () => {
+  it("asks which harness to connect without offering Always allow", () => {
+    const text = renderChoiceCard(
+      "Campfire · Connect",
+      "Which harness should I connect?",
+      [
+        { id: "codex", label: "Codex  installed" },
+        { id: "opencode", label: "OpenCode" },
+      ],
+      0,
+      caps,
+    ).join("\n");
+    expect(text).toContain("Which harness should I connect?");
+    expect(text).toContain("Codex  installed");
+    expect(text).toContain("OpenCode");
+    expect(text).not.toMatch(/always allow/i);
   });
 });
 

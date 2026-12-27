@@ -164,6 +164,8 @@ describe("install.sh regressions", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Checksum verified.");
     expect(result.stdout).not.toContain("sha256");
+    expect(result.stdout).not.toContain("download");
+    expect(result.stdout).not.toContain("\r");
     expect(existsSync(join(prefix, "lib", "campfire", "package.json"))).toBe(true);
   });
 

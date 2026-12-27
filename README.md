@@ -74,7 +74,7 @@ After the release and Worker deployment, install from the versioned URL or the
 latest published release:
 
 ```bash
-curl -fsSL https://boringinfra.company/campfire/v1.39.2/install.sh | sh -s -- --version 1.39.2
+curl -fsSL https://boringinfra.company/campfire/v1.39.3/install.sh | sh -s -- --version 1.39.3
 curl -fsSL https://boringinfra.company/campfire/install.sh | sh
 ```
 

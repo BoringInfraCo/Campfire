@@ -35,6 +35,7 @@ import {
 import { readCliTermCaps } from "./term.js";
 import { LiveStepTree, renderStepTree, type StepTreeNode } from "./step-tree.js";
 import { LiveSpinner } from "./spinner.js";
+import { runChoiceCard } from "./choice-card.js";
 import { formatWorkspaceWorkHistory } from "./work-history.js";
 import { openLocalListener, probeCampfireVersion } from "../bootstrap/listener-attach.js";
 import { openLoopbackUrl, shouldOpenBrowser } from "../bootstrap/local-workspace.js";
@@ -472,6 +473,30 @@ function resolveLocalCredential(
 /** Compact JSON: machine output must not pay for decorative whitespace (CLI-001). */
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value));
+}
+
+async function resolveHarnessFlag(parsed: ParsedArgs): Promise<string> {
+  const existing = optionalFlag(parsed.flags, "harness");
+  if (existing !== undefined) return existing;
+  const caps = readCliTermCaps();
+  if (commandOutput(parsed) !== "human" || !caps.interactive) {
+    throw new ValidationError("Missing required --harness argument", { field: "harness" });
+  }
+  const detected = new Set(detectInstalledHarnesses());
+  const choice = await runChoiceCard({
+    title: "Campfire · Connect",
+    question: "Which harness should I connect?",
+    choices: [
+      { id: "codex", label: detected.has("codex") ? "Codex  installed" : "Codex" },
+      { id: "claude-code", label: "Claude Code" },
+      { id: "opencode", label: detected.has("opencode") ? "OpenCode  installed" : "OpenCode" },
+    ],
+  }, caps);
+  if (choice === undefined) {
+    throw new ValidationError("No harness selected", { field: "harness" });
+  }
+  parsed.flags.harness = choice;
+  return choice;
 }
 
 /** The resolved output mode for a dispatched catalog command. */
@@ -1091,7 +1116,7 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
     };
     tree?.start(planned);
     const report = await runAgentSetup({
-      harness: requireFlag(parsed.flags, "harness"),
+      harness: await resolveHarnessFlag(parsed),
       ...(humanName === undefined ? {} : { humanName }),
       ...(workspaceName === undefined ? {} : { workspaceName }),
       ...(goal === undefined ? {} : { goal }),
@@ -1213,7 +1238,7 @@ function cmdTelemetry(parsed: ParsedArgs): void {
 
 async function cmdConnect(parsed: ParsedArgs): Promise<void> {
   const flags = parsed.flags;
-  const harness = requireFlag(flags, "harness");
+  const harness = await resolveHarnessFlag(parsed);
   const profile = loadAnyProfile();
   const saved = profile?.mode === "remote" && flags.enroll !== true && (harness === "codex" || harness === "opencode")
     ? savedEnrollmentConnection(harness) : undefined;
