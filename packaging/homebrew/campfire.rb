@@ -11,23 +11,23 @@ class Campfire < Formula
   # not start a service and does not report telemetry.
   on_macos do
     on_arm do
-      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.38.0/campfire-darwin-arm64.tar.gz"
-      sha256 "5f7de6c0428b94bb9b3b7c18525e81ca16f826b82c908271a3f800bf01db8cbc"
+      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.39.0/campfire-darwin-arm64.tar.gz"
+      sha256 "59a8ff523b52371d383bec64dbdfd29fb591b532f4320673aaecd79482a351c1"
     end
     on_intel do
-      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.38.0/campfire-darwin-x64.tar.gz"
-      sha256 "1f76944b0967411b57223a6dc5888b7ce14834e209403f96fa096c467342a907"
+      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.39.0/campfire-darwin-x64.tar.gz"
+      sha256 "0c4f4bea33c3c1c264b6185903e432acbd2992ee09dbd6f1fff788521f22bef7"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.38.0/campfire-linux-arm64.tar.gz"
-      sha256 "bcdd92d03c21e871f7afb8420c5c79a5f61c97ac5078ba6eb2de45ea74cf320d"
+      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.39.0/campfire-linux-arm64.tar.gz"
+      sha256 "08dac508056e2eec0fcca6b276802975a5339acd1f6bd489e57fa9bca71d8298"
     end
     on_intel do
-      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.38.0/campfire-linux-x64.tar.gz"
-      sha256 "6f4fed91a98a0329a1f93f0279b01e242809e966a59f7f74bbf2c83a379dcd7e"
+      url "https://github.com/BoringInfraCo/Campfire/releases/download/v1.39.0/campfire-linux-x64.tar.gz"
+      sha256 "71f4ebb09b37b6a7573aa2ec551ec271eeaa6c193fac3f732137de3be651a73c"
     end
   end
 
