@@ -76,6 +76,8 @@ export interface AgentSetupInput {
   /** Resolves false when the listening service does not accept this agent. */
   verify?: (url: string, token: string) => Promise<boolean>;
   serviceWaitMs?: number;
+  /** Called after each recorded step so a human receipt can redraw. */
+  onStep?: (steps: readonly SetupStep[]) => void;
 }
 
 function requireSetupHarness(harness: string): SetupHarness {
@@ -123,6 +125,10 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
   }
 
   const steps: SetupStep[] = [];
+  const record = (step: SetupStep): void => {
+    steps.push(step);
+    input.onStep?.(steps);
+  };
   const existing = loadAnyProfile(env);
   if (existing?.mode === "remote") {
     throw new ValidationError(
@@ -160,12 +166,12 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
         },
         env,
       );
-      steps.push({ id: "profile", status: "done", detail: `Recorded ${started.humanName}.` });
+      record({ id: "profile", status: "done", detail: `Recorded ${started.humanName}.` });
     } finally {
       database.close();
     }
   } else {
-    steps.push({ id: "profile", status: "skipped", detail: `Already set up for ${existing.humanName}.` });
+    record({ id: "profile", status: "skipped", detail: `Already set up for ${existing.humanName}.` });
   }
 
   const profile = loadAnyProfile(env);
@@ -221,20 +227,20 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     if (input.workspaceName !== undefined && input.goal !== undefined) {
       const named = service.listWorkspaces(humanContext).find((item) => item.name === input.workspaceName);
       if (named !== undefined) {
-        steps.push({ id: "workspace", status: "skipped", detail: `Workspace ${named.id} already exists.` });
+        record({ id: "workspace", status: "skipped", detail: `Workspace ${named.id} already exists.` });
       } else {
         const workspace = service.createWorkspace(humanContext, { teamId: human.teamId, name: input.workspaceName });
         service.createGoal(humanContext, { workspaceId: workspace.id, title: input.goal });
         const actor = { actorId: agentId!, actorType: "agent" as const };
         service.inviteToWorkspace(humanContext, { workspaceId: workspace.id, actor, role: "agent" });
         service.joinWorkspace({ actor }, { workspaceId: workspace.id });
-        steps.push({ id: "workspace", status: "done", detail: `Created workspace ${workspace.id}.` });
+        record({ id: "workspace", status: "done", detail: `Created workspace ${workspace.id}.` });
       }
     }
 
     agentToken = token;
     if (token === undefined) {
-      steps.push({
+      record({
         id: "connect",
         status: "failed",
         detail: `A ${label} agent exists but its credential is not saved here. Run campfire connect --harness ${harness} --token <agent-token>.`,
@@ -253,14 +259,14 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
           env,
         });
         const unchanged = before !== undefined && readIfPresent(configPath) === before;
-        steps.push({
+        record({
           id: "connect",
           status: unchanged ? "skipped" : "done",
           detail: unchanged ? `${label} is already connected.` : `Added Campfire to ${label}'s MCP settings.`,
         });
       } catch (error) {
         if (!(error instanceof CampfireError)) throw error;
-        steps.push({
+        record({
           id: "connect",
           status: "failed",
           detail: `${label} already has a Campfire entry that does not match, so it was left unchanged. ${error.message}`,
@@ -277,14 +283,14 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
   const verify = input.verify ?? acceptsAgent;
   if ((await probe(profile.url)) !== undefined) {
     if (agentToken !== undefined && !(await verify(profile.url, agentToken))) {
-      steps.push({
+      record({
         id: "service",
         status: "failed",
         detail: `Something is listening at ${profile.url} but does not accept this agent. Stop it, then run this again.`,
         nextAction: "stop_other_campfire",
       });
     } else {
-      steps.push({ id: "service", status: "skipped", detail: "Campfire is already running." });
+      record({ id: "service", status: "skipped", detail: "Campfire is already running." });
     }
   } else {
     (input.startService ?? (() => startDetachedService(env)))();
@@ -294,7 +300,7 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
       await new Promise((resolve) => setTimeout(resolve, SERVICE_POLL_MS));
       running = (await probe(profile.url)) !== undefined;
     }
-    steps.push(
+    record(
       running
         ? { id: "service", status: "done", detail: "Started Campfire in the background." }
         : {
@@ -330,13 +336,19 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
   };
 }
 
+function setupMark(status: SetupStep["status"]): string {
+  if (status === "done") return "✓";
+  if (status === "failed") return "✖";
+  return "–";
+}
+
 export function formatAgentSetupReport(report: AgentSetupReport): string {
   return [
     `Campfire setup for ${HARNESS_LABEL[report.harness]}`,
     report.activation === "configured_no_agent_read"
       ? `activation: ${report.activation} (configured; no agent read through it observed yet)`
       : `activation: ${report.activation}`,
-    ...report.steps.map((step) => `  ${step.status.padEnd(8)}${step.id}: ${step.detail}`),
+    ...report.steps.map((step) => `  ${setupMark(step.status)} ${step.id.padEnd(10)}${step.status.padEnd(8)}${step.detail}`),
     ...(report.humanSteps.length > 0 ? ["", "You need to:", ...report.humanSteps.map((step) => `  - ${step}`)] : []),
     "",
   ].join("\n");

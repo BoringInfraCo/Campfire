@@ -235,6 +235,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     { ...READ, workspaceScoped: false, notes: [
       "Agent-readable setup contract. Creates no state and prints no credential.",
       "With --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>] it sets up that one harness and can be run again.",
+      "Human --apply output is a compact step receipt. JSON stays the setup report.",
       "Human credential: operator CLI / administration.",
       "Agent credential: exactly one harness process (CAMPFIRE_TOKEN).",
       "Handoff: no credential.",
@@ -502,7 +503,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
       "Input files are bounded structured JSON and are never executed.",
       "Approve, reject, and cancel are human operator CLI only. An agent token cannot approve.",
       "A submission receipt is not proof the verification passed.",
-      "No approval prompt. Actor identity comes from credentials, not the JSON file.",
+      "Human owner TTY inspect of a proposed action can approve once or reject the displayed revision and digest. JSON, pipes, agents, and non-owner humans stay read-only. Flag-based approve and reject remain. Actor identity comes from credentials, not the JSON file.",
     ] },
   ),
   changes: spec(
@@ -514,6 +515,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
       "With --since, returns Contributions strictly after that cursor and the cursor to retain next.",
       "Without --since, returns the existing bounded recent provenance window and the newest cursor.",
       "Unknown or foreign-workspace cursors fail; this is not a second event log and not a Git diff.",
+      "Human output is a recorded work-history timeline. Associations are stored object ids only; commit-message similarity is never treated as a link.",
     ] },
   ),
   inspect: spec(

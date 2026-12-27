@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.39.0
+
+- Human `campfire actions inspect` now shows an ACT-001 approval card, including the proposal id, review, and reservation. On a human owner TTY, a proposed action can Approve once or Reject the displayed revision and digest through `review_action`. The default is Leave unchanged. There is no Always allow. JSON, pipes, agents, and non-owner humans stay read-only. Flag-based `campfire actions approve` and `campfire actions reject` remain.
+- Human `campfire setup --apply` prints a compact step receipt for the recorded setup steps.
+- Human `campfire changes` prints a recorded contribution work-history timeline. It is not a Git log, and it does not infer associations from commit-message similarity.
+- No new commands, no schema or migration, and no Worker change. This release does not deploy the Worker. The live curl installer defaults to GitHub latest. NOT OBSERVED: interactive TTY review of a real proposed action, the two-person/two-computer continuation run including owner-offline continuation, production concurrency, an authenticated production read on the new paths, member removal (not implemented), and a real `/update` install. Homebrew and Nix stay on the published v1.38.0 archives until the v1.39.0 checksums exist.
+
 ## 1.38.0
 
 - Orientation now gives a joining recipient a concrete next step: when their own queues are empty, the suggested next action names a teammate's blocked or in-progress task instead of nothing, decision actions carry the decision's bounded rationale and evidence ids from the records already in view, and every suggested action carries a deterministic hint naming the tool to use. Artifact references in orientation are labelled `local-path`, `remote-url`, `other-scheme`, or `unparsed`, so a path that only exists on the originating machine is visibly not reachable from yours.

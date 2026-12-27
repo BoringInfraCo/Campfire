@@ -24,7 +24,16 @@ import {
   type SupportedHarness,
 } from "../bootstrap/connect.js";
 import { beginHuman, connectInstalledHarnesses } from "../bootstrap/listen.js";
-import { formatAgentSetupReport, runAgentSetup } from "../bootstrap/agent-setup.js";
+import { formatAgentSetupReport, runAgentSetup, type SetupStep } from "../bootstrap/agent-setup.js";
+import {
+  approvalRequestKey,
+  canOfferApprovalCard,
+  renderApprovalCard,
+  renderApprovalDecision,
+  runApprovalCard,
+} from "./approval-card.js";
+import { FrameWriter, glyph, readCliTermCaps } from "./term.js";
+import { formatWorkspaceWorkHistory } from "./work-history.js";
 import { openLocalListener, probeCampfireVersion } from "../bootstrap/listener-attach.js";
 import { openLoopbackUrl, shouldOpenBrowser } from "../bootstrap/local-workspace.js";
 import {
@@ -1034,6 +1043,21 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
     const goal = optionalFlag(parsed.flags, "goal");
     const configPath = optionalFlag(parsed.flags, "config");
     const mcpCommand = optionalFlag(parsed.flags, "mcp-command");
+    const mode = commandOutput(parsed);
+    const caps = readCliTermCaps();
+    const live = mode === "human" && caps.tty && caps.motion;
+    const writer = live ? new FrameWriter(process.stdout, caps) : undefined;
+    const drawLive = (steps: readonly SetupStep[]): void => {
+      if (writer === undefined) return;
+      writer.write([
+        "Campfire setup",
+        ...steps.map((step) => {
+          const mark =
+            step.status === "done" ? glyph("ok", caps) : step.status === "failed" ? glyph("fail", caps) : glyph("skip", caps);
+          return `  ${mark} ${step.id}  ${step.detail}`;
+        }),
+      ]);
+    };
     const report = await runAgentSetup({
       harness: requireFlag(parsed.flags, "harness"),
       ...(humanName === undefined ? {} : { humanName }),
@@ -1041,8 +1065,9 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
       ...(goal === undefined ? {} : { goal }),
       ...(configPath === undefined ? {} : { configPath }),
       ...(mcpCommand === undefined ? {} : { mcpCommand }),
+      ...(live ? { onStep: drawLive } : {}),
     });
-    if (commandOutput(parsed) === "json") printJson(report);
+    if (mode === "json") printJson(report);
     else console.log(formatAgentSetupReport(report));
     const failed = report.steps.find((step) => step.status === "failed");
     if (failed !== undefined) {
@@ -2148,7 +2173,7 @@ async function cmdChanges(parsed: ParsedArgs, argv: string[]): Promise<void> {
       params.since = since;
     }
     const context = (await backend.call("get_workspace_context", params)) as WorkspaceContext;
-    emitResult(buildWorkspaceChanges(context, since), mode, formatWorkspaceChanges);
+    emitResult(buildWorkspaceChanges(context, since), mode, mode === "human" ? formatWorkspaceWorkHistory : formatWorkspaceChanges);
   });
 }
 
@@ -4385,7 +4410,56 @@ async function cmdActions(parsed: ParsedArgs, argv: string[]): Promise<void> {
           throw new ValidationError(`Missing required <id> argument`, { field: "id" });
         }
         const result = (await backend.call("get_action_proposal", { workspaceId, proposalId })) as ActionProposalView;
-        emitResult(result, mode, formatActionProposalView);
+        if (mode === "json") {
+          printJson(result);
+          return;
+        }
+        const caps = readCliTermCaps();
+        const actor = backend.identity.ctx.actor;
+        const actorType = actor.actorType;
+        const workspace = (await backend.call("get_workspace_context", { workspaceId })) as WorkspaceContext;
+        const owner =
+          actorType === "human" &&
+          workspace.participants.some(
+            (participant) =>
+              participant.actor.actorType === "human" &&
+              participant.actor.actorId === actor.actorId &&
+              participant.role === "owner",
+          );
+        if (
+          canOfferApprovalCard({
+            mode,
+            actorType,
+            owner,
+            status: result.proposal.status,
+            caps,
+          })
+        ) {
+          const decision = await runApprovalCard(result, caps);
+          if (decision.choice === "unchanged") {
+            console.log(renderApprovalDecision(decision, result.proposal, caps).join("\n"));
+            return;
+          }
+          const reviewed = (await backend.call("review_action", {
+            workspaceId,
+            proposalId,
+            revision: result.proposal.revision,
+            intentDigest: result.proposal.intentDigest,
+            requestKey: approvalRequestKey(result.proposal.id, result.proposal.revision),
+            decision: decision.choice === "approve_once" ? "approve" : "reject",
+            ...(decision.choice === "reject" ? { reason: decision.reason } : {}),
+          })) as ActionProposalView;
+          console.log(renderApprovalDecision(decision, reviewed.proposal, caps).join("\n"));
+          console.log(renderApprovalCard(reviewed, caps, 0, { choices: false }).join("\n"));
+          return;
+        }
+        const note =
+          actorType === "agent" && result.proposal.status === "proposed"
+            ? "Agents cannot approve. A human owner reviews this proposal."
+            : actorType === "human" && !owner && result.proposal.status === "proposed"
+              ? "Only a human workspace owner may review this proposal."
+              : undefined;
+        console.log(renderApprovalCard(result, caps, 0, { choices: false, ...(note === undefined ? {} : { note }) }).join("\n"));
         return;
       }
       case "list": {
