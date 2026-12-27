@@ -32,7 +32,8 @@ import {
   renderApprovalDecision,
   runApprovalCard,
 } from "./approval-card.js";
-import { FrameWriter, glyph, readCliTermCaps } from "./term.js";
+import { readCliTermCaps } from "./term.js";
+import { LiveStepTree, renderStepTree, type StepTreeNode } from "./step-tree.js";
 import { formatWorkspaceWorkHistory } from "./work-history.js";
 import { openLocalListener, probeCampfireVersion } from "../bootstrap/listener-attach.js";
 import { openLoopbackUrl, shouldOpenBrowser } from "../bootstrap/local-workspace.js";
@@ -1025,13 +1026,23 @@ function printDoctor(
     printJson(report);
     return;
   }
-  const lines = [`Campfire doctor ${report.version}`, `ready: ${report.ready ? "yes" : "no"}`, `next: ${report.nextAction}`];
+  const caps = readCliTermCaps();
+  const lines = [
+    ...renderStepTree(
+      `Campfire doctor ${report.version}`,
+      report.checks.map((check) => ({
+        name: check.id,
+        state: check.pass ? "done" : "fail",
+        detail: check.pass ? "pass" : `fail (${check.nextAction})`,
+      })),
+      { ...caps, motion: false },
+    ),
+    `ready: ${report.ready ? "yes" : "no"}`,
+    `next: ${report.nextAction}`,
+  ];
   const command = commandForNextAction(report.nextAction, hint);
   if (command !== undefined) {
     lines.push(`  ${command}`);
-  }
-  for (const check of report.checks) {
-    lines.push(`- ${check.id}: ${check.pass ? "pass" : `fail (${check.nextAction})`}`);
   }
   console.log(lines.join("\n"));
 }
@@ -1045,19 +1056,32 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
     const mcpCommand = optionalFlag(parsed.flags, "mcp-command");
     const mode = commandOutput(parsed);
     const caps = readCliTermCaps();
-    const live = mode === "human" && caps.tty && caps.motion;
-    const writer = live ? new FrameWriter(process.stdout, caps) : undefined;
-    const drawLive = (steps: readonly SetupStep[]): void => {
-      if (writer === undefined) return;
-      writer.write([
-        "Campfire setup",
-        ...steps.map((step) => {
-          const mark =
-            step.status === "done" ? glyph("ok", caps) : step.status === "failed" ? glyph("fail", caps) : glyph("skip", caps);
-          return `  ${mark} ${step.id}  ${step.detail}`;
-        }),
-      ]);
+    const live = mode === "human" && caps.tty;
+    const tree = live ? new LiveStepTree("Campfire setup", process.stdout, caps) : undefined;
+    const planned: StepTreeNode[] = [
+      { name: "profile", state: "wait" },
+      ...(workspaceName === undefined ? [] : [{ name: "workspace", state: "wait" as const }]),
+      { name: "connect", state: "wait" },
+      { name: "service", state: "wait" },
+    ];
+    let recorded: readonly SetupStep[] = [];
+    const drawLive = (running?: { id: SetupStep["id"]; detail: string }): void => {
+      if (tree === undefined) return;
+      const done = new Map(recorded.map((step) => [step.id, step]));
+      tree.set(planned.map((node) => {
+        const step = done.get(node.name as SetupStep["id"]);
+        if (step !== undefined) {
+          return {
+            name: step.id,
+            state: step.status === "failed" ? "fail" : step.status === "skipped" ? "skip" : "done",
+            detail: step.detail,
+          };
+        }
+        if (running?.id === node.name) return { name: node.name, state: "run", detail: running.detail };
+        return node;
+      }));
     };
+    tree?.start(planned);
     const report = await runAgentSetup({
       harness: requireFlag(parsed.flags, "harness"),
       ...(humanName === undefined ? {} : { humanName }),
@@ -1065,8 +1089,14 @@ async function cmdSetup(parsed: ParsedArgs): Promise<void> {
       ...(goal === undefined ? {} : { goal }),
       ...(configPath === undefined ? {} : { configPath }),
       ...(mcpCommand === undefined ? {} : { mcpCommand }),
-      ...(live ? { onStep: drawLive } : {}),
-    });
+      ...(live ? {
+        onStep: (steps) => {
+          recorded = steps;
+          drawLive();
+        },
+        onProgress: (step) => drawLive(step),
+      } : {}),
+    }).finally(() => tree?.stop());
     if (mode === "json") printJson(report);
     else console.log(formatAgentSetupReport(report));
     const failed = report.steps.find((step) => step.status === "failed");

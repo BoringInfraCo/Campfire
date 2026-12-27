@@ -11,6 +11,7 @@ import {
 } from "../../src/cli/approval-card.js";
 import { formatAgentSetupReport } from "../../src/bootstrap/agent-setup.js";
 import { formatWorkspaceWorkHistory } from "../../src/cli/work-history.js";
+import { renderStepTree } from "../../src/cli/step-tree.js";
 import type { ActionProposalView } from "../../src/service/service.js";
 import type { WorkspaceChangesResult } from "../../src/cli/projections.js";
 import type { CliTermCaps } from "../../src/cli/term.js";
@@ -158,6 +159,25 @@ describe("approval card", () => {
   });
 });
 
+describe("step tree", () => {
+  it("renders nested waiting and finished rows without starting agents", () => {
+    const text = renderStepTree("Campfire setup", [
+      { name: "profile", state: "done", detail: "Recorded Ada." },
+      {
+        name: "service",
+        state: "run",
+        detail: "Checking the local service.",
+        children: [{ name: "health", state: "wait" }],
+      },
+    ], caps).join("\n");
+    expect(text).toContain("Campfire setup");
+    expect(text).toContain("✔ profile");
+    expect(text).toContain("service");
+    expect(text).toContain("waiting");
+    expect(text).not.toMatch(/subagent|delegate/i);
+  });
+});
+
 describe("setup step receipt", () => {
   it("renders compact setup steps without claiming a live session", () => {
     const text = formatAgentSetupReport({
@@ -175,9 +195,10 @@ describe("setup step receipt", () => {
       configPath: "/tmp/config.toml",
     });
     expect(text).toContain("Campfire setup for Codex");
-    expect(text).toContain("✓ profile");
-    expect(text).toContain("– connect");
+    expect(text).toMatch(/profile/);
+    expect(text).toMatch(/connect/);
     expect(text).toContain("Recorded Ada.");
+    expect(text).toContain("configured_no_agent_read");
     expect(text).not.toMatch(/ready to work|session registered/i);
   });
 });

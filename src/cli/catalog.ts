@@ -235,7 +235,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     { ...READ, workspaceScoped: false, notes: [
       "Agent-readable setup contract. Creates no state and prints no credential.",
       "With --apply --harness codex|claude-code|opencode [--human-name <name>] [--workspace-name <name> --goal <title>] [--config <path>] [--mcp-command <path>] it sets up that one harness and can be run again.",
-      "Human --apply output is a compact step receipt. JSON stays the setup report.",
+      "Human --apply output is a step tree. JSON stays the setup report.",
       "Human credential: operator CLI / administration.",
       "Agent credential: exactly one harness process (CAMPFIRE_TOKEN).",
       "Handoff: no credential.",
@@ -278,7 +278,7 @@ export const CLI_CATALOG: Record<CliCommand, CliCommandSpec> = {
     { ...READ, workspaceScoped: true, related: ["handoff", "status"], notes: [
       "Read-only setup diagnosis. Does not register a session or search for one.",
       "Hosted doctor needs the id from register_agent_session via --session or CAMPFIRE_SESSION_ID (--session wins).",
-      "Human output keeps the nextAction token and adds a copy-pasteable command.",
+      "Human output is a check tree and keeps the nextAction token plus a copy-pasteable command.",
       "--output json keeps the stable nextAction token. Do not put the session id or tokens in a handoff.",
     ] },
   ),

@@ -26,6 +26,8 @@ import {
   persistHumanProfile,
   rememberOwnedLocalAgent,
 } from "./profile.js";
+import { renderStepTree } from "../cli/step-tree.js";
+import { readCliTermCaps } from "../cli/term.js";
 
 export const SETUP_HARNESSES = ["codex", "claude-code", "opencode"] as const;
 export type SetupHarness = (typeof SETUP_HARNESSES)[number];
@@ -78,6 +80,8 @@ export interface AgentSetupInput {
   serviceWaitMs?: number;
   /** Called after each recorded step so a human receipt can redraw. */
   onStep?: (steps: readonly SetupStep[]) => void;
+  /** Called when a step starts, before that step is recorded. */
+  onProgress?: (step: { id: SetupStep["id"]; detail: string }) => void;
 }
 
 function requireSetupHarness(harness: string): SetupHarness {
@@ -129,6 +133,9 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     steps.push(step);
     input.onStep?.(steps);
   };
+  const progress = (id: SetupStep["id"], detail: string): void => {
+    input.onProgress?.({ id, detail });
+  };
   const existing = loadAnyProfile(env);
   if (existing?.mode === "remote") {
     throw new ValidationError(
@@ -137,6 +144,7 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     );
   }
 
+  progress("profile", existing === undefined ? "Recording this person." : "Checking the saved profile.");
   if (existing === undefined) {
     const humanName = input.humanName?.trim();
     if (!humanName) {
@@ -225,6 +233,7 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     }
 
     if (input.workspaceName !== undefined && input.goal !== undefined) {
+      progress("workspace", "Checking the named workspace.");
       const named = service.listWorkspaces(humanContext).find((item) => item.name === input.workspaceName);
       if (named !== undefined) {
         record({ id: "workspace", status: "skipped", detail: `Workspace ${named.id} already exists.` });
@@ -239,6 +248,7 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     }
 
     agentToken = token;
+    progress("connect", `Connecting ${label}.`);
     if (token === undefined) {
       record({
         id: "connect",
@@ -278,6 +288,7 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
     database.close();
   }
 
+  progress("service", "Checking the local service.");
   const probe = input.probe ?? probeCampfireVersion;
   const viewer = `http://127.0.0.1:${DEFAULT_VIEWER_PORT}`;
   const verify = input.verify ?? acceptsAgent;
@@ -336,19 +347,18 @@ export async function runAgentSetup(input: AgentSetupInput): Promise<AgentSetupR
   };
 }
 
-function setupMark(status: SetupStep["status"]): string {
-  if (status === "done") return "✓";
-  if (status === "failed") return "✖";
-  return "–";
-}
-
 export function formatAgentSetupReport(report: AgentSetupReport): string {
+  const caps = readCliTermCaps();
+  const nodes = report.steps.map((step) => ({
+    name: step.id,
+    state: step.status === "failed" ? "fail" as const : step.status === "skipped" ? "skip" as const : "done" as const,
+    detail: step.detail,
+  }));
   return [
-    `Campfire setup for ${HARNESS_LABEL[report.harness]}`,
+    ...renderStepTree(`Campfire setup for ${HARNESS_LABEL[report.harness]}`, nodes, { ...caps, motion: false }),
     report.activation === "configured_no_agent_read"
       ? `activation: ${report.activation} (configured; no agent read through it observed yet)`
       : `activation: ${report.activation}`,
-    ...report.steps.map((step) => `  ${setupMark(step.status)} ${step.id.padEnd(10)}${step.status.padEnd(8)}${step.detail}`),
     ...(report.humanSteps.length > 0 ? ["", "You need to:", ...report.humanSteps.map((step) => `  - ${step}`)] : []),
     "",
   ].join("\n");

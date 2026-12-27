@@ -17,6 +17,8 @@ import { shouldAnnounce } from "../update/notice.js";
 import type { PublishedRelease } from "../update/types.js";
 import type { ParsedArgs } from "./args.js";
 import { ownedCampfireService } from "./service-owner.js";
+import { LiveStepTree, type StepTreeNode } from "./step-tree.js";
+import { readCliTermCaps } from "./term.js";
 
 const STARTUP_TIMEOUT_MS = 800;
 const CHECK_TIMEOUT_MS = 3000;
@@ -302,6 +304,22 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
     return;
   }
   const owner = ownedCampfireService();
+  const caps = readCliTermCaps();
+  const live = !json && caps.tty;
+  const phases = ["download", "verify", "install", "smoke"] as const;
+  const tree = live ? new LiveStepTree(`Update Campfire to ${pinned.version}`, process.stdout, caps) : undefined;
+  const drawPhase = (current: (typeof phases)[number] | "done"): void => {
+    if (tree === undefined) return;
+    const nodes: StepTreeNode[] = phases.map((phase) => {
+      if (current === "done" || phases.indexOf(phase) < phases.indexOf(current as (typeof phases)[number])) {
+        return { name: phase, state: "done" };
+      }
+      if (phase === current) return { name: phase, state: "run" };
+      return { name: phase, state: "wait" };
+    });
+    tree.set(nodes);
+  };
+  tree?.start(phases.map((phase) => ({ name: phase, state: "wait" })));
   const replaced = await replaceDirect({
     prefix: layout.prefix ?? "",
     release: { version: pinned.version, tarballUrl: pinned.tarballUrl, checksumUrl: pinned.checksumUrl },
@@ -310,7 +328,8 @@ export async function runUpdateCommand(parsed: ParsedArgs, deps: UpdateCommandDe
     ...(deps.listEntries === undefined ? {} : { listEntries: deps.listEntries }),
     ...(deps.unpack === undefined ? {} : { unpack: deps.unpack }),
     preservePrevious: owner !== undefined,
-  });
+    ...(live ? { onPhase: (phase) => drawPhase(phase) } : {}),
+  }).finally(() => tree?.stop());
   if (!replaced.ok) throw new ValidationError(replaced.recovery, { field: "update", code: replaced.code });
   if (owner !== undefined && layout.binPath !== undefined && layout.prefix !== undefined) {
     let child: { kill: () => void };

@@ -13,6 +13,8 @@ export interface ReplaceRequest {
   unpack?: (bytes: Uint8Array, destDir: string) => void;
   /** Keep the previous tree so a failed restart can restore it. */
   preservePrevious?: boolean;
+  /** Human progress for the existing update command. */
+  onPhase?: (phase: "download" | "verify" | "install" | "smoke") => void;
 }
 
 export type ReplaceResult =
@@ -117,6 +119,7 @@ export async function replaceDirect(options: ReplaceRequest): Promise<ReplaceRes
     let tarball: { ok: boolean; bytes: Uint8Array };
     let checksum: { ok: boolean; bytes: Uint8Array };
     try {
+      options.onPhase?.("download");
       tarball = await options.fetch(release.tarballUrl);
       checksum = await options.fetch(release.checksumUrl);
     } catch {
@@ -125,6 +128,7 @@ export async function replaceDirect(options: ReplaceRequest): Promise<ReplaceRes
     if (!tarball.ok || !checksum.ok) {
       return failure("download", `${UNCHANGED} The pinned archive and its SHA-256 must both download.`);
     }
+    options.onPhase?.("verify");
     const digest = Buffer.from(checksum.bytes).toString("utf8").trim().split(/\s+/)[0] ?? "";
     if (!/^[0-9a-fA-F]{64}$/.test(digest)) {
       return failure("checksum", `${UNCHANGED} The published checksum was missing or not a SHA-256 digest.`);
@@ -139,6 +143,7 @@ export async function replaceDirect(options: ReplaceRequest): Promise<ReplaceRes
       return failure("archive", `${UNCHANGED} The archive layout was not a Campfire release.`);
     }
     try {
+      options.onPhase?.("install");
       if (options.unpack !== undefined) options.unpack(tarball.bytes, stage);
       else defaultUnpack(archivePath, stage);
     } catch {
@@ -149,6 +154,7 @@ export async function replaceDirect(options: ReplaceRequest): Promise<ReplaceRes
     if (!existsSync(stagedBin) || readArchiveVersion(stagedPkg) !== release.version) {
       return failure("archive", `${UNCHANGED} The archive version did not match the pinned release ${release.version}.`);
     }
+    options.onPhase?.("smoke");
     const staged = options.spawnSmoke(stagedBin);
     if (!staged.ok || staged.stdout.length === 0 || !staged.stdout.includes(release.version)) {
       return failure("smoke", `${UNCHANGED} The new Campfire failed its version check before it replaced the current install.`);

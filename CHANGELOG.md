@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.39.1
+
+- Human `campfire setup --apply`, `campfire doctor`, and `campfire update` show a step tree. On a terminal, the current step uses a spinner. JSON stays the existing report. Setup still reports `configured_no_agent_read` until an agent read is observed. Campfire does not start or schedule agents for this tree.
+- No new commands, no schema or migration, and no Worker change. This release does not deploy the Worker. The live curl installer defaults to GitHub latest. NOT OBSERVED: interactive TTY review of a real proposed action, a live terminal observation of the step-tree spinner, the two-person/two-computer continuation run including owner-offline continuation, production concurrency, an authenticated production read on the new paths, member removal (not implemented), and a real `/update` install. Homebrew and Nix stay on the published v1.39.0 archives until the v1.39.1 checksums exist.
+
 ## 1.39.0
 
 - Human `campfire actions inspect` now shows an ACT-001 approval card, including the proposal id, review, and reservation. On a human owner TTY, a proposed action can Approve once or Reject the displayed revision and digest through `review_action`. The default is Leave unchanged. There is no Always allow. JSON, pipes, agents, and non-owner humans stay read-only. Flag-based `campfire actions approve` and `campfire actions reject` remain.
