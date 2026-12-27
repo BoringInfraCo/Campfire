@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "version": "1.39.1",
   "sourceCommit": "6b4d4463ade08f66fab3f85ffc1e58d2ced95227",
+  "installChannelsCommit": "48c97bf480203d156d756b83d5a1ab48b30990dc",
   "sourceDate": "2026-12-26T21:53:31-05:00",
   "exportedAt": "2026-12-27T00:00:00.000Z",
   "files": [
